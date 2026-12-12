@@ -1,0 +1,366 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>WHOLE.IO — Django Edition</title>
+    <link rel="stylesheet" href="{% static 'game/css/style.css' %}?v=3d10">
+</head>
+<body>
+    <canvas id="game-canvas" aria-label="Whole.io 3D game arena"></canvas>
+    <canvas id="overlay-canvas" aria-hidden="true"></canvas>
+
+    <!-- In-Game HUD -->
+    <div id="hud" class="hud hidden">
+        <div class="hud-top-left">
+            <div class="stat-pill stat-pill-score">
+                <span class="stat-player-group">
+                    <span class="stat-label">PLAYER</span>
+                    <span id="hud-player-name" class="hud-player-name">Void Walker</span>
+                    <span class="stat-divider">•</span>
+                </span>
+                <span class="stat-score-group">
+                    <span class="stat-label">SCORE</span>
+                    <span id="hud-score" class="stat-value">0</span>
+                    <span id="hud-target" class="score-target">/ Target 150</span>
+                </span>
+            </div>
+            <div class="stat-pill stat-pill-size">
+                <span class="stat-label stat-size-label">SIZE</span>
+                <span id="hud-size" class="stat-value">1.0m</span>
+                <div class="tier-segments-track" aria-label="4-tier progression bar">
+                    <div class="tier-seg"><div id="hud-tier-seg-0" class="tier-seg-fill seg-1"></div></div>
+                    <div class="tier-seg"><div id="hud-tier-seg-1" class="tier-seg-fill seg-2"></div></div>
+                    <div class="tier-seg"><div id="hud-tier-seg-2" class="tier-seg-fill seg-3"></div></div>
+                    <div class="tier-seg"><div id="hud-tier-seg-3" class="tier-seg-fill seg-4"></div></div>
+                </div>
+                <span id="hud-tier-name" class="tier-badge tier-1">Alley</span>
+            </div>
+            <div class="hud-actions">
+                <span id="hud-diff-badge" class="diff-badge diff-normal">Normal</span>
+                <span id="hud-map-badge" class="map-badge">🏙️ Metro</span>
+                <button id="btn-mute" class="icon-btn" type="button" title="Toggle Sound">🔊</button>
+                <button id="btn-music" class="icon-btn" type="button" title="Switch Soundtrack">🎵 Arcade</button>
+                <button id="btn-pause" class="icon-btn" type="button" title="Pause Match (P / Esc)">⏸ Pause</button>
+                <button id="btn-end-match" class="icon-btn danger" type="button" title="End Match">⏹ Finish</button>
+            </div>
+        </div>
+
+        <div class="hud-top-center">
+            <div id="hud-timer" class="timer-pill">02:00</div>
+            <div id="hud-toast" class="toast-banner hidden"></div>
+        </div>
+
+        <div class="hud-top-right">
+            <div class="live-board">
+                <div class="live-board-title">ARENA RANKINGS</div>
+                <ol id="live-leaderboard" class="live-board-list"></ol>
+            </div>
+        </div>
+
+        <div class="hud-bottom-left">
+            <div class="controls-hint">
+                Move: <strong>Mouse / WASD / Touch</strong> • 3D Camera: <strong>Q/E</strong> Rotate, <strong>Scroll</strong> Zoom, <strong>Right-Drag</strong> Orbit
+            </div>
+        </div>
+
+        <div class="hud-bottom-right">
+            <canvas id="minimap-canvas" width="156" height="156"></canvas>
+        </div>
+    </div>
+
+    <!-- Lobby Overlay -->
+    <div id="lobby-overlay" class="overlay">
+        <div class="lobby-shell">
+            <div class="glass-card account-bar" id="account-bar">
+                <div class="account-info">
+                    <span class="account-dot" id="account-dot"></span>
+                    <div>
+                        <div class="account-status" id="account-status-text">Playing as Guest</div>
+                        <div class="account-sub" id="account-sub-text">Sign in to track your career stats &amp; wins</div>
+                    </div>
+                </div>
+                <div class="account-stats hidden" id="account-stats">
+                    <span class="account-stat-pill">Matches: <strong id="user-stat-matches">0</strong></span>
+                    <span class="account-stat-pill">Best: <strong id="user-stat-best">0</strong></span>
+                    <span class="account-stat-pill">Wins: <strong id="user-stat-wins">0</strong></span>
+                </div>
+                <div class="account-actions" id="account-guest-actions">
+                    <button id="btn-open-signin" class="auth-btn" type="button">Sign In</button>
+                    <button id="btn-open-signup" class="auth-btn primary" type="button">Sign Up</button>
+                </div>
+                <div class="account-actions hidden" id="account-user-actions">
+                    <button id="btn-signout" class="auth-btn danger" type="button">Sign Out</button>
+                </div>
+            </div>
+
+            <div class="lobby-grid">
+            <section class="glass-card lobby-setup">
+                <div class="brand-header">
+                    <div class="void-emblem"></div>
+                    <div>
+                        <h1>WHOLE.IO</h1>
+                        <p class="subtitle">Devour the city. Outgrow every rival.</p>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="player-name">Player Name</label>
+                    <input
+                        id="player-name"
+                        type="text"
+                        maxlength="24"
+                        placeholder="Void Walker"
+                        autocomplete="off"
+                    >
+                </div>
+
+                <div class="form-group">
+                    <label>Game Mode</label>
+                    <div class="mode-selector" id="mode-selector">
+                        {% for mode_key, mode_label in modes %}
+                        <button
+                            type="button"
+                            class="mode-btn {% if mode_key == 'classic' %}active{% endif %}"
+                            data-mode="{{ mode_key }}"
+                        >
+                            {{ mode_label }}
+                        </button>
+                        {% endfor %}
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Difficulty</label>
+                    <div class="difficulty-selector" id="difficulty-selector">
+                        {% for diff in difficulties %}
+                        <button
+                            type="button"
+                            class="diff-btn diff-{{ diff.id }} {% if diff.id == 'normal' %}active{% endif %}"
+                            data-difficulty="{{ diff.id }}"
+                        >
+                            {{ diff.name }}
+                        </button>
+                        {% endfor %}
+                    </div>
+                    <p id="difficulty-desc" class="difficulty-desc">8 balanced bots • Standard pace • 1.0x score</p>
+                </div>
+
+                <div class="form-group">
+                    <label>Arena Map</label>
+                    <div class="map-selector" id="map-selector">
+                        {% for m in arena_maps %}
+                        <button
+                            type="button"
+                            class="map-btn {% if m.id == 'metro' %}active{% endif %}"
+                            data-map="{{ m.id }}"
+                        >
+                            <span>{{ m.icon }}</span>
+                            <span>{{ m.short }}</span>
+                        </button>
+                        {% endfor %}
+                    </div>
+                    <p id="map-desc" class="difficulty-desc">Balanced city grid • Central park &amp; Clock Tower • Outer skyscrapers</p>
+                </div>
+
+                <div class="form-group">
+                    <label>Hole Skin</label>
+                    <div class="skin-grid" id="skin-selector"></div>
+                </div>
+
+                <div class="form-group">
+                    <label>Soundtrack</label>
+                    <div class="track-selector" id="track-selector"></div>
+                    <p id="track-desc" class="difficulty-desc">125 BPM • Chiptune Arcade</p>
+                </div>
+
+                <button id="btn-play" class="primary-btn" type="button">
+                    PLAY NOW
+                </button>
+            </section>
+
+            <section class="glass-card lobby-leaderboard">
+                <div class="panel-header">
+                    <h2>Global Leaderboard</h2>
+                    <span id="leaderboard-filter-badge" class="django-badge">Classic • Normal</span>
+                </div>
+
+                <div class="stats-summary" id="global-stats">
+                    <div class="mini-stat">
+                        <span class="mini-stat-label">Matches</span>
+                        <strong id="stat-total-matches">0</strong>
+                    </div>
+                    <div class="mini-stat">
+                        <span class="mini-stat-label">Best Score</span>
+                        <strong id="stat-high-score">0</strong>
+                    </div>
+                    <div class="mini-stat">
+                        <span class="mini-stat-label">Average</span>
+                        <strong id="stat-avg-score">0</strong>
+                    </div>
+                </div>
+
+                <div class="leaderboard-table-wrap">
+                    <table class="leaderboard-table">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Player</th>
+                                <th>Score</th>
+                                <th>Eaten</th>
+                                <th>Max Size</th>
+                            </tr>
+                        </thead>
+                        <tbody id="global-leaderboard-body">
+                            <tr><td colspan="5" class="empty-cell">No matches recorded yet. Be the first!</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+        </div>
+    </div>
+
+    <!-- Sign In / Sign Up Modal -->
+    <div id="auth-overlay" class="overlay hidden">
+        <div class="glass-card auth-card">
+            <div class="auth-header">
+                <div class="auth-tabs">
+                    <button id="tab-signin" class="auth-tab active" type="button">Sign In</button>
+                    <button id="tab-signup" class="auth-tab" type="button">Sign Up</button>
+                </div>
+                <button id="btn-close-auth" class="auth-close" type="button" aria-label="Close">✕</button>
+            </div>
+
+            <form id="auth-form" novalidate>
+                <div class="form-group">
+                    <label for="auth-username">Username</label>
+                    <input
+                        id="auth-username"
+                        type="text"
+                        maxlength="24"
+                        placeholder="e.g. VoidKing"
+                        autocomplete="username"
+                        required
+                    >
+                </div>
+
+                <div class="form-group hidden" id="auth-email-group">
+                    <label for="auth-email">Email (optional)</label>
+                    <input
+                        id="auth-email"
+                        type="email"
+                        maxlength="254"
+                        placeholder="you@example.com"
+                        autocomplete="email"
+                    >
+                </div>
+
+                <div class="form-group">
+                    <label for="auth-password">Password</label>
+                    <input
+                        id="auth-password"
+                        type="password"
+                        placeholder="At least 6 characters"
+                        autocomplete="current-password"
+                        required
+                    >
+                </div>
+
+                <div class="form-group hidden" id="auth-confirm-group">
+                    <label for="auth-password-confirm">Confirm Password</label>
+                    <input
+                        id="auth-password-confirm"
+                        type="password"
+                        placeholder="Repeat password"
+                        autocomplete="new-password"
+                    >
+                </div>
+
+                <div id="auth-error" class="auth-error hidden"></div>
+
+                <button id="btn-auth-submit" class="primary-btn" type="submit">
+                    SIGN IN
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Pause Overlay -->
+    <div id="pause-overlay" class="overlay hidden">
+        <div class="glass-card pause-card">
+            <span class="pause-badge">MATCH PAUSED</span>
+            <h2>Game Paused</h2>
+            <p class="subtitle">Take a breather — the arena is frozen.</p>
+
+            <div class="pause-stats">
+                <div class="mini-stat">
+                    <span class="mini-stat-label">Score</span>
+                    <strong id="pause-score">0</strong>
+                </div>
+                <div class="mini-stat">
+                    <span class="mini-stat-label">Size</span>
+                    <strong id="pause-size">1.0m</strong>
+                </div>
+                <div class="mini-stat">
+                    <span class="mini-stat-label">Time</span>
+                    <strong id="pause-time">02:00</strong>
+                </div>
+            </div>
+
+            <div class="pause-actions">
+                <button id="btn-resume" class="primary-btn" type="button">RESUME</button>
+                <button id="btn-restart-paused" class="secondary-btn" type="button">RESTART MATCH</button>
+                <button id="btn-quit-lobby" class="secondary-btn" type="button">BACK TO LOBBY</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Game Over Overlay -->
+    <div id="gameover-overlay" class="overlay hidden">
+        <div class="glass-card gameover-card">
+            <div class="gameover-header">
+                <span id="gameover-badge" class="rank-badge">#1 VICTORY</span>
+                <h2 id="gameover-title">Time's Up!</h2>
+                <p id="gameover-subtitle" class="subtitle"></p>
+            </div>
+
+            <div class="result-stats-grid">
+                <div class="result-stat">
+                    <span>Final Score</span>
+                    <strong id="res-score">0</strong>
+                </div>
+                <div class="result-stat">
+                    <span>Objects Eaten</span>
+                    <strong id="res-objects">0</strong>
+                </div>
+                <div class="result-stat">
+                    <span>Rivals Swallowed</span>
+                    <strong id="res-rivals">0</strong>
+                </div>
+                <div class="result-stat">
+                    <span>Max Size</span>
+                    <strong id="res-size">1.0m</strong>
+                </div>
+            </div>
+
+            <div id="save-status" class="save-status">Saving score to Django leaderboard...</div>
+
+            <div class="gameover-actions">
+                <button id="btn-play-again" class="primary-btn" type="button">PLAY AGAIN</button>
+                <button id="btn-back-lobby" class="secondary-btn" type="button">LOBBY</button>
+            </div>
+        </div>
+    </div>
+
+    {{ skins|json_script:"skins-data" }}
+    {{ difficulties|json_script:"difficulties-data" }}
+    {{ arena_maps|json_script:"arena-maps-data" }}
+    {{ initial_leaderboard|json_script:"initial-leaderboard-data" }}
+    {{ initial_auth|json_script:"initial-auth-data" }}
+    <script src="{% static 'game/js/engine3d.js' %}?v=3d15"></script>
+    <script src="{% static 'game/js/soundtrack.js' %}?v=3d15"></script>
+    <script src="{% static 'game/js/game.js' %}?v=3d15"></script>
+</body>
+</html>
