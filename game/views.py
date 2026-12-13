@@ -2,12 +2,15 @@ import json
 import re
 import secrets
 
+from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.db.models import Avg, Count, Max
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.shortcuts import redirect, render
+from django.templatetags.static import static
 from django.urls import reverse
+from django.utils.html import escape
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
@@ -246,6 +249,8 @@ def index(request):
     """Serve the Whole.io game interface."""
     initial_auth = _auth_payload(request)
     initial_skin_progress = initial_auth.get('skin_progress') or evaluate_skin_progress(None)
+    canonical_url = request.build_absolute_uri(reverse('game:index'))
+    og_image_url = request.build_absolute_uri(static('game/img/og-banner.svg'))
     return render(
         request,
         'game/index.html',
@@ -262,8 +267,66 @@ def index(request):
             ),
             'initial_auth': initial_auth,
             'initial_skin_progress': initial_skin_progress,
+            'canonical_url': canonical_url,
+            'og_image_url': og_image_url,
+            'google_site_verification': getattr(settings, 'GOOGLE_SITE_VERIFICATION', ''),
         },
     )
+
+
+@require_GET
+def robots_txt(request):
+    """Serve crawler directives and sitemap location for search engines."""
+    sitemap_url = request.build_absolute_uri(reverse('game:sitemap_xml'))
+    lines = [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /admin/',
+        'Disallow: /api/',
+        'Disallow: /auth/',
+        f'Sitemap: {sitemap_url}',
+    ]
+    return HttpResponse('\n'.join(lines) + '\n', content_type='text/plain; charset=utf-8')
+
+
+@require_GET
+def sitemap_xml(request):
+    """Serve XML sitemap for search engine indexing."""
+    home_url = escape(request.build_absolute_uri(reverse('game:index')))
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        '  <url>\n'
+        f'    <loc>{home_url}</loc>\n'
+        '    <changefreq>weekly</changefreq>\n'
+        '    <priority>1.0</priority>\n'
+        '  </url>\n'
+        '</urlset>\n'
+    )
+    return HttpResponse(xml, content_type='application/xml; charset=utf-8')
+
+
+@require_GET
+def manifest_json(request):
+    """Serve Web App Manifest for installability and mobile SEO."""
+    payload = {
+        'name': 'WHOLE.IO',
+        'short_name': 'WHOLE.IO',
+        'description': 'Devour the 3D city and outgrow every rival in Solo or Online Multiplayer.',
+        'start_url': reverse('game:index'),
+        'display': 'fullscreen',
+        'background_color': '#020617',
+        'theme_color': '#020617',
+        'icons': [
+            {
+                'src': static('game/img/favicon.svg'),
+                'sizes': 'any',
+                'type': 'image/svg+xml',
+                'purpose': 'any maskable',
+            },
+        ],
+    }
+    return JsonResponse(payload, content_type='application/manifest+json; charset=utf-8')
 
 
 @ensure_csrf_cookie

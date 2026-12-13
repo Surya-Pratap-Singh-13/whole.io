@@ -6,6 +6,9 @@ app_name = 'game'
 
 urlpatterns = [
     path('', views.index, name='index'),
+    path('robots.txt', views.robots_txt, name='robots_txt'),
+    path('sitemap.xml', views.sitemap_xml, name='sitemap_xml'),
+    path('manifest.webmanifest', views.manifest_json, name='manifest_json'),
     path('auth/google/login/', views.google_login_view, name='google_login'),
     path('auth/google/callback/', views.google_callback_view, name='google_callback'),
     path('api/auth/me/', views.auth_me_api, name='auth_me_api'),

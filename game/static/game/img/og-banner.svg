@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#020617"/>
+      <stop offset="55%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="50%" stop-color="#a855f7"/>
+      <stop offset="100%" stop-color="#ec4899"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.35"/>
+      <stop offset="60%" stop-color="#a855f7" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#020617" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bgGrad)"/>
+  <circle cx="900" cy="315" r="280" fill="url(#glow)"/>
+  <circle cx="900" cy="315" r="165" fill="#020617" stroke="url(#rim)" stroke-width="18"/>
+  <path d="M 790 280 A 118 118 0 0 1 945 204" fill="none" stroke="#22d3ee" stroke-width="8" stroke-linecap="round" opacity="0.85"/>
+  <path d="M 1010 350 A 118 118 0 0 1 855 426" fill="none" stroke="#ec4899" stroke-width="8" stroke-linecap="round" opacity="0.85"/>
+  <path d="M 835 315 A 66 66 0 0 1 942 262" fill="none" stroke="#c084fc" stroke-width="6" stroke-linecap="round" opacity="0.9"/>
+  <text x="90" y="265" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="92" font-weight="900" fill="#f8fafc" letter-spacing="2">WHOLE.IO</text>
+  <text x="92" y="328" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="30" font-weight="600" fill="#94a3b8">Devour the 3D city. Outgrow every rival.</text>
+  <rect x="92" y="374" width="210" height="44" rx="22" fill="#0f172a" stroke="#22d3ee" stroke-width="2"/>
+  <text x="197" y="403" text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700" fill="#22d3ee">5 3D ARENA MAPS</text>
+  <rect x="320" y="374" width="230" height="44" rx="22" fill="#0f172a" stroke="#c084fc" stroke-width="2"/>
+  <text x="435" y="403" text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700" fill="#c084fc">57 HOLE SKINS</text>
+  <rect x="568" y="374" width="205" height="44" rx="22" fill="#0f172a" stroke="#ec4899" stroke-width="2"/>
+  <text x="670" y="403" text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700" fill="#ec4899">MULTIPLAYER</text>
+</svg>

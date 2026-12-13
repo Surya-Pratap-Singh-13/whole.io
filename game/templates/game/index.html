@@ -5,8 +5,57 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>WHOLE.IO</title>
+    <meta name="description" content="Play WHOLE.IO (Wholeio) free online in 3D WebGL. Swallow buildings, cars, and rival black holes across Metro, Cyberpunk, Desert, Castle, and Dockyard maps in Solo or Online Multiplayer.">
+    <meta name="keywords" content="wholeio, whole io, WHOLE.IO, whole.io, hole.io, black hole game, 3D io game, WebGL browser game, online multiplayer arcade game">
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+    <meta name="theme-color" content="#020617">
+    {% if google_site_verification %}
+    <meta name="google-site-verification" content="{{ google_site_verification }}">
+    {% endif %}
+    <link rel="canonical" href="{{ canonical_url }}">
+    <link rel="manifest" href="{% url 'game:manifest_json' %}">
     <link rel="icon" type="image/svg+xml" href="{% static 'game/img/favicon.svg' %}?v=1">
     <link rel="shortcut icon" type="image/svg+xml" href="{% static 'game/img/favicon.svg' %}?v=1">
+    <link rel="apple-touch-icon" href="{% static 'game/img/favicon.svg' %}?v=1">
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="WHOLE.IO">
+    <meta property="og:title" content="WHOLE.IO">
+    <meta property="og:description" content="Play WHOLE.IO (Wholeio) free in 3D — devour the city and outgrow every rival across 5 arena maps, 57 unlockable hole skins, and live online multiplayer.">
+    <meta property="og:url" content="{{ canonical_url }}">
+    <meta property="og:image" content="{{ og_image_url }}">
+    <meta property="og:image:alt" content="WHOLE.IO 3D Black Hole Arena">
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="WHOLE.IO">
+    <meta name="twitter:description" content="Play WHOLE.IO (Wholeio) free in 3D — devour the city and outgrow every rival across 5 arena maps, 57 unlockable hole skins, and live online multiplayer.">
+    <meta name="twitter:image" content="{{ og_image_url }}">
+
+    <!-- Structured Data -->
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "VideoGame",
+        "name": "WHOLE.IO",
+        "alternateName": ["Wholeio", "Whole.io", "Whole IO"],
+        "url": "{{ canonical_url|escapejs }}",
+        "image": "{{ og_image_url|escapejs }}",
+        "description": "Play WHOLE.IO (Wholeio) free online in 3D WebGL. Swallow buildings, cars, and rival black holes across 5 themed arenas in Solo or Online Multiplayer.",
+        "genre": ["Arcade", "Action", "Multiplayer", "Battle Royale"],
+        "applicationCategory": "Game",
+        "operatingSystem": "Any",
+        "gamePlatform": ["Web Browser", "Desktop", "Mobile"],
+        "playMode": ["SinglePlayer", "MultiPlayer"],
+        "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "USD"
+        }
+    }
+    </script>
+
     <link rel="stylesheet" href="{% static 'game/css/style.css' %}?v=3d20">
 </head>
 <body>
@@ -619,5 +668,11 @@
     <script src="{% static 'game/js/engine3d.js' %}?v=3d23"></script>
     <script src="{% static 'game/js/soundtrack.js' %}?v=3d23"></script>
     <script src="{% static 'game/js/game.js' %}?v=3d23"></script>
+    <noscript>
+        <section>
+            <h2>WHOLE.IO (Wholeio) — 3D Black Hole Arena Game</h2>
+            <p>Enable JavaScript and WebGL to play WHOLE.IO (Wholeio) free in your browser across Classic Metro, Cyberpunk Neon, Desert Oasis, Medieval Castle, and Industrial Dockyard arenas.</p>
+        </section>
+    </noscript>
 </body>
 </html>

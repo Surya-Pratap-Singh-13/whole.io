@@ -838,3 +838,37 @@ class HoleGameTests(TestCase):
         self.assertEqual(get_res.status_code, 200)
         self.assertTrue(get_res.json()['progress']['skins']['pirate']['unlocked'])
         self.assertTrue(get_res.json()['progress']['skins']['lagoon']['unlocked'])
+
+    def test_seo_metadata_robots_sitemap_and_manifest(self):
+        with override_settings(GOOGLE_SITE_VERIFICATION='test-verify-token'):
+            index_res = self.client.get(reverse('game:index'))
+        self.assertEqual(index_res.status_code, 200)
+        self.assertContains(index_res, '<title>WHOLE.IO</title>')
+        self.assertContains(index_res, 'wholeio')
+        self.assertContains(index_res, '"alternateName": ["Wholeio", "Whole.io", "Whole IO"]')
+        self.assertContains(index_res, '<meta name="google-site-verification" content="test-verify-token">')
+        self.assertContains(index_res, '<meta name="description"')
+        self.assertContains(index_res, '<link rel="canonical"')
+        self.assertContains(index_res, '<meta property="og:title" content="WHOLE.IO">')
+        self.assertContains(index_res, '<meta name="twitter:card" content="summary_large_image">')
+        self.assertContains(index_res, 'application/ld+json')
+        self.assertContains(index_res, '"@type": "VideoGame"')
+        self.assertContains(index_res, 'og-banner.svg')
+
+        robots_res = self.client.get(reverse('game:robots_txt'))
+        self.assertEqual(robots_res.status_code, 200)
+        self.assertIn('text/plain', robots_res['Content-Type'])
+        self.assertContains(robots_res, 'Allow: /')
+        self.assertContains(robots_res, 'Disallow: /api/')
+        self.assertContains(robots_res, 'Sitemap:')
+
+        sitemap_res = self.client.get(reverse('game:sitemap_xml'))
+        self.assertEqual(sitemap_res.status_code, 200)
+        self.assertIn('application/xml', sitemap_res['Content-Type'])
+        self.assertContains(sitemap_res, '<urlset')
+        self.assertContains(sitemap_res, '<loc>')
+
+        manifest_res = self.client.get(reverse('game:manifest_json'))
+        self.assertEqual(manifest_res.status_code, 200)
+        self.assertIn('application/manifest+json', manifest_res['Content-Type'])
+        self.assertEqual(manifest_res.json()['name'], 'WHOLE.IO')
