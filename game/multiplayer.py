@@ -74,6 +74,7 @@ class RoomPlayer:
             'alive': self.alive,
             'is_titan': self.is_titan,
             'spawn_index': self.spawn_index,
+            'age_ms': round(max(0.0, (now - self.last_seen) * 1000.0), 1),
         }
 
 
@@ -93,6 +94,7 @@ class MultiplayerRoom:
     duration_seconds: float = 120.0
     players: dict[str, RoomPlayer] = field(default_factory=dict)
     bots: list[dict] = field(default_factory=list)
+    bots_updated_at: float = 0.0
     event_seq: int = 0
     eaten_events: list[tuple[int, int, str]] = field(default_factory=list)
     eaten_set: set[int] = field(default_factory=set)
@@ -163,6 +165,7 @@ class MultiplayerRoom:
             'max_players': MAX_ROOM_PLAYERS,
             'players': [p.to_dict(now) for p in ordered_players],
             'bots': self.bots,
+            'bots_age_ms': round(max(0.0, (now - self.bots_updated_at) * 1000.0), 1) if self.bots_updated_at else 0.0,
             'event_seq': self.event_seq,
             'eaten_delta': eaten_delta,
             'eliminations': elim_delta,
@@ -518,6 +521,7 @@ class RoomManager:
                             }
                         )
                     room.bots = sanitized_bots
+                    room.bots_updated_at = now
 
             try:
                 since_seq = int(payload.get('since_seq', 0))

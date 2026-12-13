@@ -548,6 +548,8 @@ class HoleGameTests(TestCase):
         self.assertEqual(guest_room['eliminations'][0]['target_id'], 'guest-2')
         self.assertEqual(guest_room['eliminations'][0]['killer_id'], 'host-1')
         self.assertEqual(guest_room['bots'][0]['name'], 'CraterKing')
+        self.assertIn('bots_age_ms', guest_room)
+        self.assertIn('age_ms', guest_room['players'][0])
 
         # Host leaves mid-match -> guest-2 is automatically promoted to host
         leave_res = self.client.post(

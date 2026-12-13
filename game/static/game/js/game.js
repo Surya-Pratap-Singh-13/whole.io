@@ -1355,6 +1355,7 @@
             y,
             netTargetX: x,
             netTargetY: y,
+            netExtrapAge: 0,
             vx: 0,
             vy: 0,
             mass: 0,
@@ -1510,7 +1511,7 @@
 
         mpState.active = true;
         mpState.room = room;
-        mpState.lastEventSeq = room.event_seq || 0;
+        mpState.lastEventSeq = (room.elapsed && room.elapsed > 0.5) ? 0 : (room.event_seq || 0);
         mpState.pendingEatenIds = [];
         mpState.pendingEliminations = [];
         mpState.syncInFlight = false;
@@ -2144,10 +2145,27 @@
         }
         for (const hole of state.holes) {
             if (hole.isRemote) {
-                const lerp = Math.min(1, dt * 14);
-                hole.x = Math.max(hole.radius, Math.min(WORLD_SIZE - hole.radius, hole.x + (hole.netTargetX - hole.x) * lerp + hole.vx * dt * 0.25));
-                hole.y = Math.max(hole.radius, Math.min(WORLD_SIZE - hole.radius, hole.y + (hole.netTargetY - hole.y) * lerp + hole.vy * dt * 0.25));
-                hole.radius += (hole.targetRadius - hole.radius) * Math.min(1, dt * 10);
+                if (hole.alive) {
+                    const extrapAge = hole.netExtrapAge || 0;
+                    if (extrapAge < 0.25) {
+                        const stepDt = Math.min(dt, 0.25 - extrapAge);
+                        hole.netTargetX = Math.max(hole.radius, Math.min(WORLD_SIZE - hole.radius, hole.netTargetX + hole.vx * stepDt));
+                        hole.netTargetY = Math.max(hole.radius, Math.min(WORLD_SIZE - hole.radius, hole.netTargetY + hole.vy * stepDt));
+                        hole.netExtrapAge = extrapAge + stepDt;
+                    }
+                    const dx = hole.netTargetX - hole.x;
+                    const dy = hole.netTargetY - hole.y;
+                    if ((dx * dx + dy * dy) > (360 * 360)) {
+                        hole.x = hole.netTargetX;
+                        hole.y = hole.netTargetY;
+                    } else {
+                        const smooth = 1 - Math.exp(-18 * dt);
+                        hole.x = Math.max(hole.radius, Math.min(WORLD_SIZE - hole.radius, hole.x + dx * smooth));
+                        hole.y = Math.max(hole.radius, Math.min(WORLD_SIZE - hole.radius, hole.y + dy * smooth));
+                    }
+                }
+                const rSmooth = 1 - Math.exp(-12 * dt);
+                hole.radius += (hole.targetRadius - hole.radius) * rSmooth;
                 if (hole.radius > hole.maxRadius) hole.maxRadius = hole.radius;
                 syncHoleTier(hole, false);
                 continue;
@@ -3195,7 +3213,7 @@
             } else {
                 fetchOpenRooms();
             }
-        }, 900);
+        }, 420);
     }
 
     function stopRoomPolling() {
@@ -3205,17 +3223,25 @@
         }
     }
 
+    const MP_TARGET_SYNC_MS = 45;
+
     function startMultiplayerSync() {
         stopMultiplayerSync();
-        mpState.syncTimer = setInterval(syncMultiplayerTick, 85);
+        syncMultiplayerTick();
     }
 
     function stopMultiplayerSync() {
         if (mpState.syncTimer) {
-            clearInterval(mpState.syncTimer);
+            clearTimeout(mpState.syncTimer);
             mpState.syncTimer = null;
         }
         mpState.syncInFlight = false;
+    }
+
+    function scheduleNextMultiplayerSync(elapsedMs) {
+        if (!mpState.active || state.phase !== 'playing') return;
+        const delay = Math.max(8, MP_TARGET_SYNC_MS - elapsedMs);
+        mpState.syncTimer = setTimeout(syncMultiplayerTick, delay);
     }
 
     async function syncMultiplayerTick() {
@@ -3223,6 +3249,7 @@
             return;
         }
         mpState.syncInFlight = true;
+        const syncStartedAt = performance.now();
         const p = state.player;
         const eatenBatch = mpState.pendingEatenIds.splice(0, 150);
         const elimBatch = mpState.pendingEliminations.splice(0, 10);
@@ -3268,6 +3295,8 @@
                 `/api/multiplayer/rooms/${encodeURIComponent(mpState.room.code)}/sync/`,
                 body
             );
+            const rttMs = performance.now() - syncStartedAt;
+            const halfRttSec = Math.min(0.15, rttMs * 0.0005);
             const room = data.room;
             mpState.room = room;
             mpState.lastEventSeq = room.event_seq || mpState.lastEventSeq;
@@ -3312,11 +3341,15 @@
                 }
             }
 
-            // Sync remote human players
+            // Sync remote human players with latency-compensated dead-reckoning
             const activeIds = new Set([mpClientId]);
             for (const rp of room.players) {
                 if (rp.id === mpClientId) continue;
                 activeIds.add(rp.id);
+                const leadSec = Math.min(0.24, Math.max(0, (rp.age_ms || 0) * 0.001 + halfRttSec));
+                const predX = Math.max(rp.radius, Math.min(WORLD_SIZE - rp.radius, rp.x + rp.vx * leadSec));
+                const predY = Math.max(rp.radius, Math.min(WORLD_SIZE - rp.radius, rp.y + rp.vy * leadSec));
+
                 let hole = state.holes.find((h) => h.id === rp.id);
                 if (!hole) {
                     hole = createHole({
@@ -3326,17 +3359,23 @@
                         isPlayer: false,
                         isBot: false,
                         isRemote: true,
-                        x: rp.x,
-                        y: rp.y,
+                        x: predX,
+                        y: predY,
                     });
                     state.holes.push(hole);
                 }
+                const wasAlive = hole.alive;
                 hole.name = rp.name;
                 hole.skin = SKIN_MAP[rp.skin] || hole.skin;
-                hole.netTargetX = rp.x;
-                hole.netTargetY = rp.y;
                 hole.vx = rp.vx;
                 hole.vy = rp.vy;
+                hole.netTargetX = predX;
+                hole.netTargetY = predY;
+                hole.netExtrapAge = 0;
+                if ((!wasAlive && rp.alive) || Math.hypot(predX - hole.x, predY - hole.y) > 360) {
+                    hole.x = predX;
+                    hole.y = predY;
+                }
                 hole.mass = rp.mass;
                 hole.targetRadius = rp.radius;
                 hole.maxRadius = Math.max(hole.maxRadius, rp.max_radius || rp.radius);
@@ -3351,8 +3390,12 @@
             const isHost = room.host_id === mpClientId;
             if (room.fill_bots) {
                 if (!isHost && Array.isArray(room.bots)) {
+                    const botLeadSec = Math.min(0.24, Math.max(0, (room.bots_age_ms || 0) * 0.001 + halfRttSec));
                     for (const rb of room.bots) {
                         activeIds.add(rb.id);
+                        const predBotX = Math.max(rb.radius, Math.min(WORLD_SIZE - rb.radius, rb.x + rb.vx * botLeadSec));
+                        const predBotY = Math.max(rb.radius, Math.min(WORLD_SIZE - rb.radius, rb.y + rb.vy * botLeadSec));
+
                         let botHole = state.holes.find((h) => h.id === rb.id);
                         if (!botHole) {
                             botHole = createHole({
@@ -3362,16 +3405,22 @@
                                 isPlayer: false,
                                 isBot: true,
                                 isRemote: true,
-                                x: rb.x,
-                                y: rb.y,
+                                x: predBotX,
+                                y: predBotY,
                             });
                             state.holes.push(botHole);
                         }
+                        const wasBotAlive = botHole.alive;
                         botHole.isRemote = true;
-                        botHole.netTargetX = rb.x;
-                        botHole.netTargetY = rb.y;
                         botHole.vx = rb.vx;
                         botHole.vy = rb.vy;
+                        botHole.netTargetX = predBotX;
+                        botHole.netTargetY = predBotY;
+                        botHole.netExtrapAge = 0;
+                        if ((!wasBotAlive && rb.alive) || Math.hypot(predBotX - botHole.x, predBotY - botHole.y) > 360) {
+                            botHole.x = predBotX;
+                            botHole.y = predBotY;
+                        }
                         botHole.targetRadius = rb.radius;
                         botHole.score = rb.score;
                         botHole.alive = rb.alive;
@@ -3393,6 +3442,7 @@
 
             if (room.status === 'finished') {
                 endMatch("Time's Up!");
+                return;
             }
         } catch (err) {
             // Re-queue unsent eaten IDs if request failed transiently
@@ -3401,6 +3451,7 @@
             }
         } finally {
             mpState.syncInFlight = false;
+            scheduleNextMultiplayerSync(performance.now() - syncStartedAt);
         }
     }
 
