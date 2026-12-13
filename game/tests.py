@@ -29,7 +29,8 @@ class HoleGameTests(TestCase):
     def test_index_view_renders_and_sets_csrf_cookie(self):
         response = self.client.get(reverse('game:index'))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'WHOLE.IO')
+        self.assertContains(response, '<title>WHOLE.IO</title>')
+        self.assertContains(response, 'favicon.svg')
         self.assertIn('csrftoken', response.cookies)
 
     def test_submit_score_and_leaderboard_ranking(self):

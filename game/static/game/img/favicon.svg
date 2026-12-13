@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="50%" stop-color="#a855f7"/>
+      <stop offset="100%" stop-color="#ec4899"/>
+    </linearGradient>
+    <radialGradient id="pitGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000"/>
+      <stop offset="65%" stop-color="#090d1a"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="#020617"/>
+  <circle cx="32" cy="32" r="24" fill="url(#pitGrad)" stroke="url(#rimGrad)" stroke-width="5.5"/>
+  <path d="M 16 28 A 17 17 0 0 1 38 16" fill="none" stroke="#22d3ee" stroke-width="2.6" stroke-linecap="round" opacity="0.85"/>
+  <path d="M 48 36 A 17 17 0 0 1 26 48" fill="none" stroke="#ec4899" stroke-width="2.6" stroke-linecap="round" opacity="0.85"/>
+  <path d="M 23 32 A 9 9 0 0 1 38 25" fill="none" stroke="#c084fc" stroke-width="2.2" stroke-linecap="round" opacity="0.9"/>
+  <circle cx="32" cy="32" r="4.5" fill="#000000" stroke="#38bdf8" stroke-width="1.2" opacity="0.8"/>
+</svg>
