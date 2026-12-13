@@ -18,15 +18,22 @@ from .google_auth import (
     build_pkce_pair,
     is_google_oauth_configured,
 )
-from .models import GoogleAccount, MatchResult
+from .models import GoogleAccount, MatchResult, PlayerSkinProgress
 from .multiplayer import MultiplayerError, room_manager
+from .skins import (
+    RANKS,
+    SKIN_CATEGORIES,
+    SKINS_CATALOG,
+    VALID_SKINS,
+    apply_match_to_stats,
+    evaluate_skin_progress,
+)
 
 User = get_user_model()
 USERNAME_PATTERN = re.compile(r'^[A-Za-z0-9_.-]{3,24}$')
 
 VALID_MODES = {choice[0] for choice in MatchResult.MODE_CHOICES}
 VALID_DIFFICULTIES = {choice[0] for choice in MatchResult.DIFFICULTY_CHOICES}
-VALID_SKINS = {choice[0] for choice in MatchResult.SKIN_CHOICES}
 
 DIFFICULTIES_METADATA = [
     {
@@ -43,7 +50,7 @@ DIFFICULTIES_METADATA = [
         'fleeRange': 220,
         'botRespawnSec': 2.8,
         'playerKeepMass': 0.75,
-        'minObjects': 650,
+        'minObjects': 1100,
         'scoreMult': 0.8,
     },
     {
@@ -60,7 +67,7 @@ DIFFICULTIES_METADATA = [
         'fleeRange': 260,
         'botRespawnSec': 2.2,
         'playerKeepMass': 0.65,
-        'minObjects': 560,
+        'minObjects': 980,
         'scoreMult': 1.0,
     },
     {
@@ -77,7 +84,7 @@ DIFFICULTIES_METADATA = [
         'fleeRange': 310,
         'botRespawnSec': 1.8,
         'playerKeepMass': 0.58,
-        'minObjects': 540,
+        'minObjects': 920,
         'scoreMult': 1.35,
     },
     {
@@ -94,19 +101,12 @@ DIFFICULTIES_METADATA = [
         'fleeRange': 340,
         'botRespawnSec': 1.4,
         'playerKeepMass': 0.50,
-        'minObjects': 520,
+        'minObjects': 880,
         'scoreMult': 1.8,
     },
 ]
 
-SKINS_METADATA = [
-    {'id': 'cyan', 'name': 'Neon Cyan', 'ring': '#22d3ee', 'glow': '#06b6d4'},
-    {'id': 'magma', 'name': 'Magma Core', 'ring': '#fb923c', 'glow': '#ea580c'},
-    {'id': 'toxic', 'name': 'Toxic Lime', 'ring': '#a3e635', 'glow': '#65a30d'},
-    {'id': 'gold', 'name': 'Royal Gold', 'ring': '#facc15', 'glow': '#ca8a04'},
-    {'id': 'galaxy', 'name': 'Cosmic Violet', 'ring': '#c084fc', 'glow': '#9333ea'},
-    {'id': 'crimson', 'name': 'Crimson Edge', 'ring': '#fb7185', 'glow': '#e11d48'},
-]
+SKINS_METADATA = SKINS_CATALOG
 
 ARENA_MAPS_METADATA = [
     {
@@ -223,6 +223,7 @@ def _auth_payload(request) -> dict:
     )
     wins = qs.filter(rank=1).count()
     google_account = GoogleAccount.objects.filter(user=request.user).first()
+    progress_obj = PlayerSkinProgress.objects.filter(user=request.user).first()
     return {
         'authenticated': True,
         'username': request.user.username,
@@ -235,6 +236,7 @@ def _auth_payload(request) -> dict:
             'best_score': agg['best_score'] or 0,
             'wins': wins,
         },
+        'skin_progress': evaluate_skin_progress(progress_obj.stats if progress_obj else None),
     }
 
 
@@ -242,11 +244,15 @@ def _auth_payload(request) -> dict:
 @require_GET
 def index(request):
     """Serve the Whole.io game interface."""
+    initial_auth = _auth_payload(request)
+    initial_skin_progress = initial_auth.get('skin_progress') or evaluate_skin_progress(None)
     return render(
         request,
         'game/index.html',
         {
             'skins': SKINS_METADATA,
+            'skin_categories': SKIN_CATEGORIES,
+            'ranks': RANKS,
             'modes': MatchResult.MODE_CHOICES,
             'difficulties': DIFFICULTIES_METADATA,
             'arena_maps': ARENA_MAPS_METADATA,
@@ -254,7 +260,8 @@ def index(request):
                 mode=MatchResult.MODE_CLASSIC,
                 difficulty=MatchResult.DIFFICULTY_NORMAL,
             ),
-            'initial_auth': _auth_payload(request),
+            'initial_auth': initial_auth,
+            'initial_skin_progress': initial_skin_progress,
         },
     )
 
@@ -494,6 +501,7 @@ def multiplayer_create_room_api(request):
             client_id=str(payload.get('client_id', '')),
             player_name=_resolve_multiplayer_name(request, payload),
             skin=str(payload.get('skin', 'cyan')),
+            custom_skin=payload.get('custom_skin'),
             mode=str(payload.get('mode', MatchResult.MODE_CLASSIC)),
             difficulty=str(payload.get('difficulty', MatchResult.DIFFICULTY_NORMAL)),
             map_id=str(payload.get('map_id', 'metro')),
@@ -517,10 +525,40 @@ def multiplayer_join_room_api(request, code: str):
             client_id=str(payload.get('client_id', '')),
             player_name=_resolve_multiplayer_name(request, payload),
             skin=str(payload.get('skin', 'cyan')),
+            custom_skin=payload.get('custom_skin'),
         )
     except MultiplayerError as exc:
         return JsonResponse({'error': exc.message}, status=exc.status)
     return JsonResponse({'room': room})
+
+
+def skin_progress_api(request):
+    """Return or update Hole.io skin unlock progress, ranks, and streaks."""
+    if request.method == 'GET':
+        if request.user.is_authenticated:
+            prog = PlayerSkinProgress.objects.filter(user=request.user).first()
+            return JsonResponse({'progress': evaluate_skin_progress(prog.stats if prog else None)})
+        return JsonResponse({'progress': evaluate_skin_progress(None)})
+
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Method not allowed.'}, status=405)
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    match_data = payload.get('match') if isinstance(payload.get('match'), dict) else payload
+
+    if request.user.is_authenticated:
+        prog_obj, _ = PlayerSkinProgress.objects.get_or_create(user=request.user)
+        new_eval, newly_unlocked = apply_match_to_stats(prog_obj.stats, match_data)
+        prog_obj.stats = new_eval['stats']
+        prog_obj.save(update_fields=['stats', 'updated_at'])
+        return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})
+
+    base_stats = payload.get('current_stats') if isinstance(payload.get('current_stats'), dict) else None
+    new_eval, newly_unlocked = apply_match_to_stats(base_stats, match_data)
+    return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})
 
 
 @require_GET
@@ -538,6 +576,35 @@ def multiplayer_room_detail_api(request, code: str):
     return JsonResponse({'room': room})
 
 
+def skin_progress_api(request):
+    """Return or update Hole.io skin unlock progress, ranks, and streaks."""
+    if request.method == 'GET':
+        if request.user.is_authenticated:
+            prog = PlayerSkinProgress.objects.filter(user=request.user).first()
+            return JsonResponse({'progress': evaluate_skin_progress(prog.stats if prog else None)})
+        return JsonResponse({'progress': evaluate_skin_progress(None)})
+
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Method not allowed.'}, status=405)
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    match_data = payload.get('match') if isinstance(payload.get('match'), dict) else payload
+
+    if request.user.is_authenticated:
+        prog_obj, _ = PlayerSkinProgress.objects.get_or_create(user=request.user)
+        new_eval, newly_unlocked = apply_match_to_stats(prog_obj.stats, match_data)
+        prog_obj.stats = new_eval['stats']
+        prog_obj.save(update_fields=['stats', 'updated_at'])
+        return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})
+
+    base_stats = payload.get('current_stats') if isinstance(payload.get('current_stats'), dict) else None
+    new_eval, newly_unlocked = apply_match_to_stats(base_stats, match_data)
+    return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})
+
+
 @require_POST
 def multiplayer_ready_api(request, code: str):
     """Toggle or set a player's ready state inside a room."""
@@ -546,15 +613,48 @@ def multiplayer_ready_api(request, code: str):
         return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
 
     ready_val = payload.get('ready') if 'ready' in payload else None
+    skin_val = str(payload['skin']) if 'skin' in payload and isinstance(payload.get('skin'), str) else None
+    custom_skin_val = payload.get('custom_skin')
     try:
         room = room_manager.toggle_ready(
             code=code,
             client_id=str(payload.get('client_id', '')),
             ready=ready_val,
+            skin=skin_val,
+            custom_skin=custom_skin_val,
         )
     except MultiplayerError as exc:
         return JsonResponse({'error': exc.message}, status=exc.status)
     return JsonResponse({'room': room})
+
+
+def skin_progress_api(request):
+    """Return or update Hole.io skin unlock progress, ranks, and streaks."""
+    if request.method == 'GET':
+        if request.user.is_authenticated:
+            prog = PlayerSkinProgress.objects.filter(user=request.user).first()
+            return JsonResponse({'progress': evaluate_skin_progress(prog.stats if prog else None)})
+        return JsonResponse({'progress': evaluate_skin_progress(None)})
+
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Method not allowed.'}, status=405)
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    match_data = payload.get('match') if isinstance(payload.get('match'), dict) else payload
+
+    if request.user.is_authenticated:
+        prog_obj, _ = PlayerSkinProgress.objects.get_or_create(user=request.user)
+        new_eval, newly_unlocked = apply_match_to_stats(prog_obj.stats, match_data)
+        prog_obj.stats = new_eval['stats']
+        prog_obj.save(update_fields=['stats', 'updated_at'])
+        return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})
+
+    base_stats = payload.get('current_stats') if isinstance(payload.get('current_stats'), dict) else None
+    new_eval, newly_unlocked = apply_match_to_stats(base_stats, match_data)
+    return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})
 
 
 @require_POST
@@ -574,6 +674,35 @@ def multiplayer_start_api(request, code: str):
     return JsonResponse({'room': room})
 
 
+def skin_progress_api(request):
+    """Return or update Hole.io skin unlock progress, ranks, and streaks."""
+    if request.method == 'GET':
+        if request.user.is_authenticated:
+            prog = PlayerSkinProgress.objects.filter(user=request.user).first()
+            return JsonResponse({'progress': evaluate_skin_progress(prog.stats if prog else None)})
+        return JsonResponse({'progress': evaluate_skin_progress(None)})
+
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Method not allowed.'}, status=405)
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    match_data = payload.get('match') if isinstance(payload.get('match'), dict) else payload
+
+    if request.user.is_authenticated:
+        prog_obj, _ = PlayerSkinProgress.objects.get_or_create(user=request.user)
+        new_eval, newly_unlocked = apply_match_to_stats(prog_obj.stats, match_data)
+        prog_obj.stats = new_eval['stats']
+        prog_obj.save(update_fields=['stats', 'updated_at'])
+        return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})
+
+    base_stats = payload.get('current_stats') if isinstance(payload.get('current_stats'), dict) else None
+    new_eval, newly_unlocked = apply_match_to_stats(base_stats, match_data)
+    return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})
+
+
 @require_POST
 def multiplayer_finish_api(request, code: str):
     """Mark a multiplayer match as finished."""
@@ -589,6 +718,35 @@ def multiplayer_finish_api(request, code: str):
     except MultiplayerError as exc:
         return JsonResponse({'error': exc.message}, status=exc.status)
     return JsonResponse({'room': room})
+
+
+def skin_progress_api(request):
+    """Return or update Hole.io skin unlock progress, ranks, and streaks."""
+    if request.method == 'GET':
+        if request.user.is_authenticated:
+            prog = PlayerSkinProgress.objects.filter(user=request.user).first()
+            return JsonResponse({'progress': evaluate_skin_progress(prog.stats if prog else None)})
+        return JsonResponse({'progress': evaluate_skin_progress(None)})
+
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Method not allowed.'}, status=405)
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    match_data = payload.get('match') if isinstance(payload.get('match'), dict) else payload
+
+    if request.user.is_authenticated:
+        prog_obj, _ = PlayerSkinProgress.objects.get_or_create(user=request.user)
+        new_eval, newly_unlocked = apply_match_to_stats(prog_obj.stats, match_data)
+        prog_obj.stats = new_eval['stats']
+        prog_obj.save(update_fields=['stats', 'updated_at'])
+        return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})
+
+    base_stats = payload.get('current_stats') if isinstance(payload.get('current_stats'), dict) else None
+    new_eval, newly_unlocked = apply_match_to_stats(base_stats, match_data)
+    return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})
 
 
 @require_POST
@@ -624,3 +782,32 @@ def multiplayer_sync_api(request, code: str):
     except MultiplayerError as exc:
         return JsonResponse({'error': exc.message}, status=exc.status)
     return JsonResponse({'room': room})
+
+
+def skin_progress_api(request):
+    """Return or update Hole.io skin unlock progress, ranks, and streaks."""
+    if request.method == 'GET':
+        if request.user.is_authenticated:
+            prog = PlayerSkinProgress.objects.filter(user=request.user).first()
+            return JsonResponse({'progress': evaluate_skin_progress(prog.stats if prog else None)})
+        return JsonResponse({'progress': evaluate_skin_progress(None)})
+
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Method not allowed.'}, status=405)
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    match_data = payload.get('match') if isinstance(payload.get('match'), dict) else payload
+
+    if request.user.is_authenticated:
+        prog_obj, _ = PlayerSkinProgress.objects.get_or_create(user=request.user)
+        new_eval, newly_unlocked = apply_match_to_stats(prog_obj.stats, match_data)
+        prog_obj.stats = new_eval['stats']
+        prog_obj.save(update_fields=['stats', 'updated_at'])
+        return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})
+
+    base_stats = payload.get('current_stats') if isinstance(payload.get('current_stats'), dict) else None
+    new_eval, newly_unlocked = apply_match_to_stats(base_stats, match_data)
+    return JsonResponse({'progress': new_eval, 'newly_unlocked': newly_unlocked})

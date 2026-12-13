@@ -8,6 +8,7 @@
         attribute float aPaint;
 
         uniform mat4 uViewProj;
+        uniform mat4 uLightViewProj;
         uniform mat4 uModel;
         uniform mat3 uNormalMat;
         uniform vec3 uPrimaryColor;
@@ -20,12 +21,17 @@
         varying vec3 vColor;
         varying vec3 vViewDir;
         varying vec3 vWorldPos;
+        varying vec3 vLocalPos;
+        varying vec4 vLightPos;
         varying float vFogFactor;
         varying float vSelfLit;
+        varying float vFacade;
 
         void main() {
             vec4 worldPos = uModel * vec4(aPos, 1.0);
             vWorldPos = worldPos.xyz;
+            vLocalPos = aPos;
+            vLightPos = uLightViewProj * worldPos;
             vec3 toCam = uCameraPos - worldPos.xyz;
             float camDist = length(toCam);
             vViewDir = camDist > 0.001 ? toCam / camDist : vec3(0.0, 0.0, 1.0);
@@ -34,7 +40,11 @@
 
             vec3 col = aColor;
             vSelfLit = 0.0;
-            if (aPaint > 3.5) {
+            vFacade = 0.0;
+            if (aPaint > 4.5) {
+                col = uPrimaryColor * aColor.r;
+                vFacade = 1.0;
+            } else if (aPaint > 3.5) {
                 col = uPrimaryColor * aColor.r;
                 vSelfLit = 1.0;
             } else if (aPaint > 2.5) {
@@ -59,6 +69,11 @@
 
         uniform vec3 uSunDir;
         uniform vec3 uFogColor;
+        uniform sampler2D uShadowMap;
+        uniform float uShadowEnabled;
+        uniform float uShadowTexel;
+        uniform float uFogEnabled;
+        uniform float uTime;
         uniform float uEmissive;
         uniform float uAlpha;
 
@@ -66,50 +81,142 @@
         varying vec3 vColor;
         varying vec3 vViewDir;
         varying vec3 vWorldPos;
+        varying vec3 vLocalPos;
+        varying vec4 vLightPos;
         varying float vFogFactor;
         varying float vSelfLit;
+        varying float vFacade;
+
+        float unpackDepth(vec4 c) {
+            return (c.r * 255.0 + c.g) / 255.0;
+        }
+
+        float calcShadow(vec4 lightPos, float ndl) {
+            if (uShadowEnabled < 0.5) return 1.0;
+            vec3 proj = lightPos.xyz / max(0.0001, lightPos.w);
+            proj.xy = proj.xy * 0.5 + 0.5;
+            float depth = proj.z * 0.5 + 0.5;
+            if (proj.x < 0.01 || proj.x > 0.99 || proj.y < 0.01 || proj.y > 0.99 || depth > 0.995) {
+                return 1.0;
+            }
+            float bias = max(0.0020 * (1.0 - ndl), 0.0006);
+            float shadow = 0.0;
+            shadow += (depth - bias > unpackDepth(texture2D(uShadowMap, proj.xy))) ? 0.0 : 1.0;
+            shadow += (depth - bias > unpackDepth(texture2D(uShadowMap, proj.xy + vec2( uShadowTexel,  uShadowTexel)))) ? 0.0 : 1.0;
+            shadow += (depth - bias > unpackDepth(texture2D(uShadowMap, proj.xy + vec2(-uShadowTexel,  uShadowTexel)))) ? 0.0 : 1.0;
+            shadow += (depth - bias > unpackDepth(texture2D(uShadowMap, proj.xy + vec2( uShadowTexel, -uShadowTexel)))) ? 0.0 : 1.0;
+            shadow += (depth - bias > unpackDepth(texture2D(uShadowMap, proj.xy + vec2(-uShadowTexel, -uShadowTexel)))) ? 0.0 : 1.0;
+            return mix(0.32, 1.0, shadow * 0.2);
+        }
+
+        vec3 acesFilm(vec3 x) {
+            return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+        }
 
         void main() {
             float emissiveAmt = max(uEmissive, vSelfLit * 0.88);
             vec3 litColor;
             if (emissiveAmt > 0.5) {
-                litColor = vColor * mix(1.0, 1.12, vSelfLit);
+                litColor = vColor * mix(1.0, 1.16, vSelfLit);
             } else {
                 vec3 n = normalize(vNormal);
                 vec3 viewDir = normalize(vViewDir);
                 float ndl = max(dot(n, uSunDir), 0.0);
+                float shadowTerm = calcShadow(vLightPos, ndl);
                 float fill = max(dot(n, normalize(vec3(-uSunDir.x, -uSunDir.y, 0.45))), 0.0);
                 float hemi = 0.5 + 0.5 * n.z;
-                vec3 ambient = mix(vec3(0.42, 0.46, 0.56), vec3(0.84, 0.88, 0.94), hemi);
-                vec3 diffuse = vec3(0.54, 0.52, 0.46) * ndl + vec3(0.18, 0.22, 0.28) * fill;
+                vec3 ambient = mix(vec3(0.36, 0.42, 0.54), vec3(0.76, 0.82, 0.92), hemi);
+                vec3 sunCol = vec3(0.76, 0.72, 0.62) * ndl * shadowTerm;
+                vec3 fillCol = vec3(0.18, 0.24, 0.34) * fill;
 
                 vec3 halfVec = normalize(uSunDir + viewDir);
                 float nh = max(dot(n, halfVec), 0.0);
-                float spec = nh > 0.001 ? pow(nh, 30.0) * 0.26 : 0.0;
+                float specPower = vWorldPos.z > 4.0 ? 44.0 : 28.0;
+                float spec = (nh > 0.001 ? pow(nh, specPower) * 0.34 : 0.0) * shadowTerm;
                 float ndv = max(dot(n, viewDir), 0.0);
-                float fresnel = ndv < 0.999 ? pow(1.0 - ndv, 3.2) * 0.14 : 0.0;
+                float fresnel = ndv < 0.999 ? pow(1.0 - ndv, 3.0) * 0.18 : 0.0;
 
                 vec3 baseCol = vColor;
-                if (vWorldPos.z > -3.5 && vWorldPos.z < 2.1 && abs(n.z) > 0.85) {
-                    float micro = sin(vWorldPos.x * 0.16) * cos(vWorldPos.y * 0.16) * 0.022;
+                float windowGlow = 0.0;
+                if (vFacade > 0.5 && abs(n.z) < 0.35) {
+                    float u = (abs(n.x) > 0.5) ? vLocalPos.y : vLocalPos.x;
+                    float gx = u * 2.5 + 10.0;
+                    float gy = vLocalPos.z * 2.35;
+                    float cellX = fract(gx);
+                    float cellY = fract(gy);
+                    if (abs(cellY - 0.06) < 0.045) {
+                        baseCol *= 0.82;
+                    } else if (abs(u) < 0.72 && vLocalPos.z > 0.18 && cellX > 0.18 && cellX < 0.82 && cellY > 0.22 && cellY < 0.82) {
+                        if (cellX < 0.24 || cellX > 0.76 || cellY < 0.28 || cellY > 0.76) {
+                            baseCol = vec3(0.14, 0.17, 0.22);
+                        } else {
+                            vec2 cellId = floor(vec2(gx, gy));
+                            float winSeed = fract(sin(dot(cellId, vec2(127.1, 311.7))) * 43758.5453);
+                            vec3 glassGrad = mix(vec3(0.12, 0.22, 0.36), vec3(0.50, 0.84, 0.96), cellY);
+                            if (winSeed > 0.76) {
+                                glassGrad = mix(glassGrad, vec3(1.0, 0.86, 0.48), 0.72);
+                                windowGlow = 0.28;
+                            }
+                            baseCol = glassGrad;
+                            spec *= 2.4;
+                        }
+                    }
+                } else if (vWorldPos.z < -0.5 && vWorldPos.z > -4.0 && abs(n.z) > 0.85) {
+                    // Subtle animated water shimmer on harbor/ocean tiles
+                    float wave = sin(vWorldPos.x * 0.08 + uTime * 2.4) * cos(vWorldPos.y * 0.08 - uTime * 1.9);
+                    baseCol = clamp(baseCol + vec3(wave * 0.035), 0.0, 1.0);
+                    spec += max(0.0, wave) * 0.14 * shadowTerm;
+                } else if (vWorldPos.z > -3.5 && vWorldPos.z < 2.1 && abs(n.z) > 0.85) {
+                    float micro = sin(vWorldPos.x * 0.18) * cos(vWorldPos.y * 0.18) * 0.020;
                     baseCol = clamp(baseCol + vec3(micro), 0.0, 1.0);
                 }
 
-                litColor = baseCol * (ambient + diffuse) + vec3(spec) + mix(vec3(0.35), uFogColor, 0.5) * fresnel;
+                litColor = baseCol * (ambient + sunCol + fillCol + vec3(windowGlow)) + vec3(spec) + mix(vec3(0.35), uFogColor, 0.55) * fresnel;
 
                 if (vWorldPos.z < -4.0) {
                     float pitDepth = smoothstep(-145.0, -4.0, vWorldPos.z);
-                    litColor *= mix(0.05, 1.0, pitDepth);
+                    litColor *= mix(0.04, 1.0, pitDepth);
                 } else if (vWorldPos.z > 2.2) {
-                    float baseAo = mix(0.84, 1.0, clamp((vWorldPos.z - 2.0) / 14.0, 0.0, 1.0));
+                    float baseAo = mix(0.82, 1.0, clamp((vWorldPos.z - 2.0) / 16.0, 0.0, 1.0));
                     litColor *= baseAo;
                 }
-                litColor = min(litColor, vec3(1.0));
+                litColor = acesFilm(litColor * 1.08);
             }
 
-            vec3 finalColor = mix(litColor, uFogColor, vFogFactor * (1.0 - emissiveAmt * 0.45));
+            float expFog = uFogEnabled > 0.5 ? (1.0 - exp(-pow(vFogFactor, 1.35) * 1.45)) : 0.0;
+            vec3 finalColor = mix(litColor, uFogColor, expFog * (1.0 - emissiveAmt * 0.45));
 
             gl_FragColor = vec4(finalColor, uAlpha);
+        }
+    `;
+
+    const SHADOW_VERT_SRC = `
+        attribute vec3 aPos;
+        uniform mat4 uLightViewProj;
+        uniform mat4 uModel;
+        varying float vDepth;
+        void main() {
+            vec4 lp = uLightViewProj * uModel * vec4(aPos, 1.0);
+            vDepth = lp.z * 0.5 + 0.5;
+            gl_Position = lp;
+        }
+    `;
+
+    const SHADOW_FRAG_SRC = `
+        #ifdef GL_FRAGMENT_PRECISION_HIGH
+        precision highp float;
+        #else
+        precision mediump float;
+        #endif
+        varying float vDepth;
+        vec4 packDepth(float d) {
+            float s = clamp(d, 0.0, 0.99999) * 255.0;
+            float hi = floor(s) / 255.0;
+            float lo = fract(s);
+            return vec4(hi, lo, 0.0, 1.0);
+        }
+        void main() {
+            gl_FragColor = packDepth(vDepth);
         }
     `;
 
@@ -126,6 +233,45 @@
             b = parseInt(hex.slice(5, 7), 16);
         }
         return [r / 255, g / 255, b / 255];
+    }
+
+    function hslToRgb(h, s, l) {
+        const hue = ((h % 1) + 1) % 1;
+        const c = (1 - Math.abs(2 * l - 1)) * s;
+        const x = c * (1 - Math.abs(((hue * 6) % 2) - 1));
+        const m = l - c / 2;
+        let r = 0, g = 0, b = 0;
+        const sector = Math.floor(hue * 6);
+        if (sector === 0) { r = c; g = x; }
+        else if (sector === 1) { r = x; g = c; }
+        else if (sector === 2) { g = c; b = x; }
+        else if (sector === 3) { g = x; b = c; }
+        else if (sector === 4) { r = x; b = c; }
+        else { r = c; b = x; }
+        return [r + m, g + m, b + m];
+    }
+
+    function resolveHoleSkinColors(h, animTime = 0) {
+        const skin = h.skin || {};
+        const style = skin.style || 'swirl';
+        if (style === 'rainbow') {
+            const baseHue = (animTime * 0.24 + (h.isPlayer ? 0 : 0.35)) % 1;
+            return {
+                style,
+                ringCol: hslToRgb(baseHue, 0.92, 0.62),
+                innerCol: hslToRgb((baseHue + 0.33) % 1, 0.92, 0.64),
+                pitCol: hslToRgb((baseHue + 0.66) % 1, 0.68, 0.14),
+            };
+        }
+        const ringCol = hexToRgb(skin.ring || '#22d3ee');
+        const innerCol = hexToRgb(skin.inner || skin.ring || '#38bdf8');
+        const pitRaw = hexToRgb(skin.pit || '#082f49');
+        const pitCol = [
+            Math.min(1, pitRaw[0] * 0.55 + 0.02),
+            Math.min(1, pitRaw[1] * 0.55 + 0.025),
+            Math.min(1, pitRaw[2] * 0.55 + 0.035),
+        ];
+        return { style, ringCol, innerCol, pitCol };
     }
 
     // 4x4 Column-Major Matrix Math
@@ -155,6 +301,21 @@
         out[10] = (far + near) * nf;
         out[11] = -1;
         out[14] = 2 * far * near * nf;
+        return out;
+    }
+
+    function mat4Ortho(out, left, right, bottom, top, near, far) {
+        const lr = 1 / (left - right);
+        const bt = 1 / (bottom - top);
+        const nf = 1 / (near - far);
+        out.fill(0);
+        out[0] = -2 * lr;
+        out[5] = -2 * bt;
+        out[10] = 2 * nf;
+        out[12] = (left + right) * lr;
+        out[13] = (top + bottom) * bt;
+        out[14] = (far + near) * nf;
+        out[15] = 1;
         return out;
     }
 
@@ -391,14 +552,14 @@
         // Unit Hole Disc (radius 1 at z = 0)
         {
             const mb = new MeshBuilder();
-            mb.addDisc(0, 0, 0, 1.0, 40, [0, 0, 0]);
+            mb.addDisc(0, 0, 0, 1.0, 64, [0, 0, 0]);
             meshes.holeDisc = mb.build(gl);
         }
 
         // 3D Pit Shaft (inward-facing cylinder from z=2.0 down to z=-160, radius 1)
         {
             const mb = new MeshBuilder();
-            const segs = 36;
+            const segs = 64;
             const zTop = 2.0;
             const zBot = -160;
             for (let i = 0; i < segs; i++) {
@@ -406,17 +567,18 @@
                 const a1 = ((i + 1) / segs) * Math.PI * 2;
                 const c0 = Math.cos(a0), s0 = Math.sin(a0);
                 const c1 = Math.cos(a1), s1 = Math.sin(a1);
-                const stripe = i % 2 === 0 ? [0.05, 0.08, 0.14] : [0.03, 0.05, 0.10];
+                const stripe = i % 2 === 0 ? [1.0, 1.0, 1.0] : [0.62, 0.62, 0.62];
                 const am = (a0 + a1) * 0.5;
                 const norm = [-Math.cos(am), -Math.sin(am), 0.15];
-                // Inward wound triangles
+                // Inward wound triangles (aPaint=1 tints walls with skin pit color)
                 mb.pushQuad(
                     [c0, s0, zTop],
                     [c1, s1, zTop],
                     [c1, s1, zBot],
                     [c0, s0, zBot],
                     norm,
-                    stripe
+                    stripe,
+                    1
                 );
             }
             mb.addDisc(0, 0, zBot + 1, 1.05, segs, [0.0, 0.0, 0.02]);
@@ -426,8 +588,56 @@
         // 3D Neon Hole Rim Collar
         {
             const mb = new MeshBuilder();
-            mb.addRing(0, 0, 0.2, 4.6, 0.95, 1.14, 40, [1, 1, 1], 1);
+            mb.addRing(0, 0, 0.2, 4.6, 0.95, 1.14, 64, [1, 1, 1], 1);
             meshes.holeRim = mb.build(gl);
+        }
+
+        // 3D Shark Jaw Teeth (18 inward-pointing white teeth around hole rim)
+        {
+            const mb = new MeshBuilder();
+            const teeth = 18;
+            const rBase = 0.98;
+            const rTip = 0.72;
+            const zBot = 2.6;
+            const zTop = 5.6;
+            const zTip = 3.8;
+            const halfSpan = (Math.PI / teeth) * 0.62;
+            const white = [0.98, 0.99, 1.0];
+            const shade = [0.82, 0.88, 0.94];
+            for (let i = 0; i < teeth; i++) {
+                const aM = (i / teeth) * Math.PI * 2;
+                const aL = aM - halfSpan;
+                const aR = aM + halfSpan;
+                const pL = [Math.cos(aL) * rBase, Math.sin(aL) * rBase, zBot];
+                const pR = [Math.cos(aR) * rBase, Math.sin(aR) * rBase, zBot];
+                const pTop = [Math.cos(aM) * (rBase * 0.97), Math.sin(aM) * (rBase * 0.97), zTop];
+                const pTip = [Math.cos(aM) * rTip, Math.sin(aM) * rTip, zTip];
+                mb.pushTri(pL, pTop, pTip, [0, 0, 1], white, 3);
+                mb.pushTri(pTop, pR, pTip, [0, 0, 1], white, 3);
+                mb.pushTri(pR, pL, pTip, [0, 0, -1], shade);
+            }
+            meshes.sharkTeeth = mb.build(gl);
+        }
+
+        // 3D Flame / Starburst Outer Crown Spikes
+        {
+            const mb = new MeshBuilder();
+            const spikes = 16;
+            const rBase = 1.06;
+            const rTip = 1.32;
+            const halfSpan = (Math.PI / spikes) * 0.52;
+            for (let i = 0; i < spikes; i++) {
+                const aM = (i / spikes) * Math.PI * 2;
+                const aL = aM - halfSpan;
+                const aR = aM + halfSpan;
+                const pL = [Math.cos(aL) * rBase, Math.sin(aL) * rBase, 2.2];
+                const pR = [Math.cos(aR) * rBase, Math.sin(aR) * rBase, 2.2];
+                const pTop = [Math.cos(aM) * rBase, Math.sin(aM) * rBase, 4.6];
+                const pTip = [Math.cos(aM) * rTip, Math.sin(aM) * rTip, 2.6];
+                mb.pushTri(pL, pTop, pTip, [0, 0, 1], [1, 1, 1], 4);
+                mb.pushTri(pTop, pR, pTip, [0, 0, 1], [1, 1, 1], 4);
+            }
+            meshes.flameCrown = mb.build(gl);
         }
 
         // 3D Vortex Ring inside pit
@@ -556,53 +766,69 @@
         // Shockwave Ring
         {
             const mb = new MeshBuilder();
-            mb.addRing(0, 0, 0, 1.5, 0.88, 1.0, 36, [1, 1, 1], 1);
+            mb.addRing(0, 0, 0, 1.5, 0.88, 1.0, 64, [1, 1, 1], 1);
             meshes.shockwave = mb.build(gl);
         }
 
-        // 3D House (base walls + pitched pyramid roof + door)
+        // 3D House (procedural windowed walls + pitched roof + door frame + chimney)
         {
             const mb = new MeshBuilder();
-            mb.addBox(0, 0, 0.42, 1.65, 1.65, 0.84, [1, 1, 1], 1);
-            mb.addPyramid(0, 0, 0.84, 1.48, 1.82, 1.82, [1, 1, 1], 2);
-            mb.addBox(0.83, 0, 0.22, 0.04, 0.32, 0.44, [0.18, 0.14, 0.10]);
-            mb.addBox(0, 0, 0.48, 1.68, 0.85, 0.24, [0.98, 0.94, 0.66], 3);
+            mb.addBox(0, 0, 0.42, 1.65, 1.65, 0.84, [1, 1, 1], 5);
+            mb.addPyramid(0, 0, 0.84, 1.50, 1.84, 1.84, [1, 1, 1], 2);
+            mb.addBox(0.84, 0, 0.22, 0.06, 0.36, 0.46, [0.14, 0.16, 0.20]);
+            mb.addBox(0.85, 0, 0.22, 0.05, 0.26, 0.38, [0.36, 0.24, 0.16]);
+            mb.addBox(-0.42, 0.42, 1.18, 0.26, 0.26, 0.46, [0.72, 0.36, 0.28]);
             meshes.house = mb.build(gl);
         }
 
-        // 3D Shop (storefront + awning + parapet)
+        // 3D Shop (procedural windowed facade + awning + parapet + rooftop AC unit)
         {
             const mb = new MeshBuilder();
-            mb.addBox(0, 0, 0.48, 1.72, 1.72, 0.96, [1, 1, 1], 1);
-            mb.addBox(0, 0, 1.00, 1.78, 1.78, 0.10, [1, 1, 1], 2);
-            mb.addBox(0.88, 0, 0.44, 0.22, 1.52, 0.12, [0.94, 0.32, 0.28]);
-            mb.addBox(0.87, 0, 0.22, 0.04, 1.32, 0.36, [0.56, 0.84, 0.98]);
+            mb.addBox(0, 0, 0.48, 1.72, 1.72, 0.96, [1, 1, 1], 5);
+            mb.addBox(0, 0, 1.00, 1.80, 1.80, 0.10, [1, 1, 1], 2);
+            mb.addBox(0.28, -0.28, 1.16, 0.46, 0.46, 0.24, [0.72, 0.36, 0.26]);
+            mb.addBox(0.88, 0, 0.46, 0.24, 1.52, 0.12, [0.94, 0.32, 0.28]);
+            mb.addBox(0.87, 0, 0.22, 0.05, 1.32, 0.38, [0.46, 0.82, 0.96]);
             meshes.shop = mb.build(gl);
         }
 
-        // 3D Apartment & Tower (skyscrapers with window bands & rooftop details)
-        function buildSkyscraper(levels, hasSpire) {
+        // 3D Apartment & Tower (procedural glass/brick window grid + balconies + rooftop AC & stairwell)
+        function buildSkyscraper(levels, hasSpire, hasBalconies = false) {
             const mb = new MeshBuilder();
-            const h = levels * 0.42;
-            mb.addBox(0, 0, h * 0.5, 1.68, 1.68, h, [1, 1, 1], 1);
-            for (let lv = 0; lv < levels; lv++) {
-                const wz = 0.24 + lv * 0.42;
-                const isLit = lv % 2 === 0;
-                const lit = isLit ? [0.96, 0.90, 0.62] : [0.18, 0.26, 0.42];
-                const paint = isLit ? 3 : 0;
-                mb.addBox(0, 0, wz, 1.71, 1.25, 0.18, lit, paint);
-                mb.addBox(0, 0, wz, 1.25, 1.71, 0.18, lit, paint);
+            const h = levels * 0.46;
+            mb.addBox(0, 0, h * 0.5, 1.68, 1.68, h, [1, 1, 1], 5);
+            mb.addBox(0.85, 0, 0.20, 0.06, 0.42, 0.40, [0.16, 0.20, 0.26]);
+            if (hasBalconies) {
+                for (let lv = 1; lv < levels; lv++) {
+                    const bz = lv * 0.44 + 0.08;
+                    mb.addBox(0.92, 0, bz, 0.18, 0.96, 0.08, [0.22, 0.26, 0.34]);
+                    mb.addBox(-0.92, 0, bz, 0.18, 0.96, 0.08, [0.22, 0.26, 0.34]);
+                }
             }
-            mb.addBox(0, 0, h + 0.05, 1.74, 1.74, 0.10, [1, 1, 1], 2);
-            mb.addBox(0, 0, h + 0.22, 0.88, 0.88, 0.24, [0.78, 0.82, 0.88], 2);
+            mb.addBox(0, 0, h + 0.05, 1.76, 1.76, 0.10, [1, 1, 1], 2);
+            mb.addBox(0, 0, h + 0.22, 0.82, 0.82, 0.24, [0.64, 0.70, 0.78], 2);
+            mb.addBox(0.45, -0.42, h + 0.19, 0.42, 0.38, 0.18, [0.72, 0.36, 0.26]);
             if (hasSpire) {
-                mb.addCylinder(0, 0, h + 0.34, h + 0.92, 0.08, 0.02, 8, [0.96, 0.32, 0.36]);
-                mb.addBox(0, 0, h + 0.94, 0.10, 0.10, 0.10, [1.0, 0.28, 0.36], 3);
+                mb.addCylinder(0, 0, h + 0.34, h + 0.94, 0.08, 0.02, 8, [0.96, 0.32, 0.36]);
+                mb.addBox(0, 0, h + 0.96, 0.10, 0.10, 0.10, [1.0, 0.28, 0.36], 3);
             }
             return mb.build(gl);
         }
-        meshes.apartment = buildSkyscraper(3, false);
-        meshes.tower = buildSkyscraper(5, true);
+        meshes.apartment = buildSkyscraper(3, false, true);
+        meshes.tower = buildSkyscraper(5, true, false);
+
+        // 3D Gas Station (canopy + glowing neon trim + fuel pumps + convenience shop)
+        {
+            const mb = new MeshBuilder();
+            mb.addBox(-0.48, 0, 0.38, 0.76, 1.48, 0.76, [1, 1, 1], 5);
+            mb.addBox(0.32, 0, 0.76, 0.96, 1.62, 0.14, [0.96, 0.98, 1.0]);
+            mb.addBox(0.32, 0, 0.82, 1.00, 1.66, 0.07, [1, 1, 1], 4);
+            mb.addBox(0.32, -0.58, 0.36, 0.12, 0.12, 0.72, [0.88, 0.92, 0.96]);
+            mb.addBox(0.32, 0.58, 0.36, 0.12, 0.12, 0.72, [0.88, 0.92, 0.96]);
+            mb.addBox(0.32, -0.24, 0.22, 0.24, 0.18, 0.44, [0.94, 0.22, 0.24]);
+            mb.addBox(0.32, 0.24, 0.22, 0.24, 0.18, 0.44, [0.16, 0.56, 0.96]);
+            meshes.gas_station = mb.build(gl);
+        }
 
         // 3D Tree (trunk + vibrant pure RGB green canopy)
         {
@@ -831,7 +1057,7 @@
         // 3D Cargo Warehouse
         {
             const mb = new MeshBuilder();
-            mb.addBox(0, 0, 0.45, 1.85, 1.35, 0.90, [1, 1, 1], 1);
+            mb.addBox(0, 0, 0.45, 1.85, 1.35, 0.90, [1, 1, 1], 5);
             mb.addPyramid(0, 0, 0.90, 1.25, 1.92, 1.42, [1, 1, 1], 2);
             mb.addBox(0.93, 0, 0.28, 0.05, 0.75, 0.56, [0.20, 0.25, 0.34]);
             meshes.warehouse = mb.build(gl);
@@ -882,6 +1108,94 @@
             meshes.cyber_spire = mb.build(gl);
         }
 
+        // 3D Tombstone / Cross (Skull & Mummy challenges)
+        {
+            const mb = new MeshBuilder();
+            mb.addBox(0, 0, 0.14, 1.15, 0.85, 0.28, [0.42, 0.46, 0.54]);
+            mb.addBox(0, 0, 0.78, 0.82, 0.34, 1.05, [0.64, 0.68, 0.76]);
+            mb.addBox(0, 0, 1.38, 0.52, 0.32, 0.24, [0.68, 0.72, 0.80]);
+            mb.addBox(0, 0.18, 0.86, 0.14, 0.06, 0.58, [0.88, 0.92, 0.98]);
+            mb.addBox(0, 0.18, 0.96, 0.42, 0.06, 0.14, [0.88, 0.92, 0.98]);
+            meshes.tombstone = mb.build(gl);
+        }
+
+        // 3D Police Station (Red Hooded Man challenge)
+        {
+            const mb = new MeshBuilder();
+            mb.addBox(0, 0, 0.55, 1.72, 1.35, 1.10, [0.90, 0.94, 0.98]);
+            mb.addBox(0, 0, 0.96, 1.78, 1.40, 0.26, [0.12, 0.32, 0.82]);
+            mb.addBox(0, 0, 1.18, 1.56, 1.18, 0.18, [0.22, 0.28, 0.38]);
+            mb.addBox(-0.22, 0, 1.34, 0.34, 0.22, 0.16, [0.95, 0.15, 0.22], 3);
+            mb.addBox(0.22, 0, 1.34, 0.34, 0.22, 0.16, [0.18, 0.55, 1.0], 3);
+            mb.addBox(0, -0.69, 0.36, 0.48, 0.06, 0.68, [0.15, 0.23, 0.42]);
+            meshes.police_station = mb.build(gl);
+        }
+
+        // 3D Zoo Animal (Rabbit & Doge challenges)
+        {
+            const mb = new MeshBuilder();
+            mb.addBox(0, 0, 0.48, 1.05, 0.56, 0.48, [1, 1, 1], 1);
+            mb.addBox(0.55, 0, 0.72, 0.44, 0.42, 0.42, [1, 1, 1], 1);
+            mb.addBox(0.58, -0.14, 1.02, 0.12, 0.10, 0.26, [1, 1, 1], 2);
+            mb.addBox(0.58, 0.14, 1.02, 0.12, 0.10, 0.26, [1, 1, 1], 2);
+            mb.addBox(-0.34, -0.18, 0.18, 0.16, 0.16, 0.36, [0.9, 0.9, 0.9], 1);
+            mb.addBox(-0.34, 0.18, 0.18, 0.16, 0.16, 0.36, [0.9, 0.9, 0.9], 1);
+            mb.addBox(0.32, -0.18, 0.18, 0.16, 0.16, 0.36, [0.9, 0.9, 0.9], 1);
+            mb.addBox(0.32, 0.18, 0.18, 0.16, 0.16, 0.36, [0.9, 0.9, 0.9], 1);
+            meshes.animal = mb.build(gl);
+        }
+
+        // 3D Pirate / Harbor Boat (Pirate challenge)
+        {
+            const mb = new MeshBuilder();
+            mb.addBox(0, 0, 0.28, 1.65, 0.76, 0.44, [0.58, 0.32, 0.14]);
+            mb.addBox(0.86, 0, 0.32, 0.38, 0.44, 0.36, [0.52, 0.28, 0.12]);
+            mb.addCylinder(0.05, 0, 0.48, 1.85, 0.08, 0.06, 8, [0.42, 0.24, 0.10]);
+            mb.addBox(0.08, 0, 1.24, 0.08, 0.98, 0.88, [0.96, 0.97, 0.99]);
+            mb.addBox(0.08, 0, 1.88, 0.06, 0.42, 0.24, [0.12, 0.12, 0.16]);
+            meshes.boat = mb.build(gl);
+        }
+
+        // 3D Cyber Android (Terminator challenge)
+        {
+            const mb = new MeshBuilder();
+            mb.addBox(0, 0, 0.45, 0.48, 0.58, 0.65, [0.64, 0.70, 0.78]);
+            mb.addBox(0, 0, 1.02, 0.42, 0.44, 0.42, [0.76, 0.82, 0.90]);
+            mb.addBox(0.22, 0, 1.06, 0.08, 0.32, 0.12, [1.0, 0.18, 0.25], 3);
+            mb.addBox(0, -0.38, 0.56, 0.16, 0.16, 0.52, [0.52, 0.58, 0.68]);
+            mb.addBox(0, 0.38, 0.56, 0.16, 0.16, 0.52, [0.52, 0.58, 0.68]);
+            meshes.android = mb.build(gl);
+        }
+
+        // 3D Ghost (Creature from the Black Lagoon challenge)
+        {
+            const mb = new MeshBuilder();
+            mb.addCylinder(0, 0, 0.12, 1.15, 0.68, 0.48, 12, [0.84, 0.98, 1.0], 3);
+            mb.addBox(0.45, -0.16, 0.82, 0.12, 0.14, 0.16, [0.06, 0.12, 0.24]);
+            mb.addBox(0.45, 0.16, 0.82, 0.12, 0.14, 0.16, [0.06, 0.12, 0.24]);
+            meshes.ghost = mb.build(gl);
+        }
+
+        // 3D Zombie Prop (Frankenstein challenge)
+        {
+            const mb = new MeshBuilder();
+            mb.addBox(0, 0, 0.45, 0.44, 0.54, 0.68, [0.34, 0.44, 0.36]);
+            mb.addBox(0, 0, 1.02, 0.40, 0.42, 0.42, [0.52, 0.86, 0.38]);
+            mb.addBox(0.42, -0.26, 0.66, 0.48, 0.14, 0.14, [0.52, 0.86, 0.38]);
+            mb.addBox(0.42, 0.26, 0.66, 0.48, 0.14, 0.14, [0.52, 0.86, 0.38]);
+            meshes.zombie_prop = mb.build(gl);
+        }
+
+        // 3D Halloween Pumpkin (Dracula challenge)
+        {
+            const mb = new MeshBuilder();
+            mb.addCylinder(0, 0, 0, 0.95, 0.72, 0.68, 12, [0.98, 0.48, 0.08]);
+            mb.addCylinder(0, 0, 0.95, 1.24, 0.12, 0.08, 8, [0.16, 0.56, 0.18]);
+            mb.addBox(0.68, -0.22, 0.56, 0.08, 0.16, 0.16, [1.0, 0.92, 0.22], 3);
+            mb.addBox(0.68, 0.22, 0.56, 0.08, 0.16, 0.16, [1.0, 0.92, 0.22], 3);
+            meshes.pumpkin = mb.build(gl);
+        }
+
         return meshes;
     }
 
@@ -901,10 +1215,32 @@
         const prog = gl.createProgram();
         gl.attachShader(prog, vs);
         gl.attachShader(prog, fs);
+        gl.bindAttribLocation(prog, 0, 'aPos');
         gl.linkProgram(prog);
         if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
             console.error('Program link error:', gl.getProgramInfoLog(prog));
             return null;
+        }
+
+        let shadowProg = null;
+        let shadowLocs = null;
+        const svs = compileShader(gl, gl.VERTEX_SHADER, SHADOW_VERT_SRC);
+        const sfs = compileShader(gl, gl.FRAGMENT_SHADER, SHADOW_FRAG_SRC);
+        if (svs && sfs) {
+            shadowProg = gl.createProgram();
+            gl.attachShader(shadowProg, svs);
+            gl.attachShader(shadowProg, sfs);
+            gl.bindAttribLocation(shadowProg, 0, 'aPos');
+            gl.linkProgram(shadowProg);
+            if (gl.getProgramParameter(shadowProg, gl.LINK_STATUS)) {
+                shadowLocs = {
+                    aPos: gl.getAttribLocation(shadowProg, 'aPos'),
+                    uLightViewProj: gl.getUniformLocation(shadowProg, 'uLightViewProj'),
+                    uModel: gl.getUniformLocation(shadowProg, 'uModel'),
+                };
+            } else {
+                shadowProg = null;
+            }
         }
         gl.useProgram(prog);
 
@@ -914,6 +1250,7 @@
             aColor: gl.getAttribLocation(prog, 'aColor'),
             aPaint: gl.getAttribLocation(prog, 'aPaint'),
             uViewProj: gl.getUniformLocation(prog, 'uViewProj'),
+            uLightViewProj: gl.getUniformLocation(prog, 'uLightViewProj'),
             uModel: gl.getUniformLocation(prog, 'uModel'),
             uNormalMat: gl.getUniformLocation(prog, 'uNormalMat'),
             uPrimaryColor: gl.getUniformLocation(prog, 'uPrimaryColor'),
@@ -923,6 +1260,11 @@
             uFogColor: gl.getUniformLocation(prog, 'uFogColor'),
             uFogStart: gl.getUniformLocation(prog, 'uFogStart'),
             uFogEnd: gl.getUniformLocation(prog, 'uFogEnd'),
+            uShadowMap: gl.getUniformLocation(prog, 'uShadowMap'),
+            uShadowEnabled: gl.getUniformLocation(prog, 'uShadowEnabled'),
+            uShadowTexel: gl.getUniformLocation(prog, 'uShadowTexel'),
+            uFogEnabled: gl.getUniformLocation(prog, 'uFogEnabled'),
+            uTime: gl.getUniformLocation(prog, 'uTime'),
             uEmissive: gl.getUniformLocation(prog, 'uEmissive'),
             uAlpha: gl.getUniformLocation(prog, 'uAlpha'),
         };
@@ -934,6 +1276,57 @@
         gl.uniform3f(locs.uPrimaryColor, 1, 1, 1);
         gl.uniform3f(locs.uSecondaryColor, 1, 1, 1);
 
+        const gfxConfig = {
+            shadows: true,
+            shadowSize: 1536,
+            bloom: true,
+            fog: true,
+        };
+
+        let shadowFBO = null;
+        let shadowTex = null;
+        let shadowDepthRB = null;
+        let activeShadowSize = 0;
+
+        function ensureShadowTarget(size) {
+            if (!shadowProg) return false;
+            if (shadowFBO && activeShadowSize === size) return true;
+            if (shadowFBO) gl.deleteFramebuffer(shadowFBO);
+            if (shadowTex) gl.deleteTexture(shadowTex);
+            if (shadowDepthRB) gl.deleteRenderbuffer(shadowDepthRB);
+
+            shadowTex = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+            shadowDepthRB = gl.createRenderbuffer();
+            gl.bindRenderbuffer(gl.RENDERBUFFER, shadowDepthRB);
+            gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, size, size);
+
+            shadowFBO = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, shadowTex, 0);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, shadowDepthRB);
+
+            const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+
+            if (status !== gl.FRAMEBUFFER_COMPLETE) {
+                shadowFBO = null;
+                activeShadowSize = 0;
+                return false;
+            }
+            activeShadowSize = size;
+            return true;
+        }
+        ensureShadowTarget(gfxConfig.shadowSize);
+
         const meshes = createMeshes(gl);
         let groundMesh = null;
 
@@ -941,6 +1334,9 @@
         const viewMat = new Float32Array(16);
         const viewProjMat = new Float32Array(16);
         const invViewProjMat = new Float32Array(16);
+        const lightProjMat = new Float32Array(16);
+        const lightViewMat = new Float32Array(16);
+        const lightViewProjMat = new Float32Array(16);
         const modelMat = new Float32Array(16);
         const normMat = new Float32Array(9);
         const identModel = mat4Identity();
@@ -957,6 +1353,13 @@
             gl.vertexAttribPointer(locs.aPaint, 1, gl.FLOAT, false, 40, 36);
         }
 
+        function bindShadowMesh(mesh) {
+            if (currentBuffer === mesh.buffer) return;
+            currentBuffer = mesh.buffer;
+            gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
+            gl.vertexAttribPointer(shadowLocs.aPos, 3, gl.FLOAT, false, 40, 0);
+        }
+
         function drawMesh(mesh, x, y, z, rx, ry, rz, sx, sy, sz, pCol, sCol, emissive = 0, alpha = 1) {
             bindMesh(mesh);
             composeModelMatrix(modelMat, normMat, x, y, z, rx, ry, rz, sx, sy, sz);
@@ -966,6 +1369,13 @@
             if (sCol) gl.uniform3fv(locs.uSecondaryColor, sCol);
             gl.uniform1f(locs.uEmissive, emissive);
             gl.uniform1f(locs.uAlpha, alpha);
+            gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+        }
+
+        function drawShadowMesh(mesh, x, y, z, rx, ry, rz, sx, sy, sz) {
+            bindShadowMesh(mesh);
+            composeModelMatrix(modelMat, null, x, y, z, rx, ry, rz, sx, sy, sz);
+            gl.uniformMatrix4fv(shadowLocs.uModel, false, modelMat);
             gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
         }
 
@@ -993,25 +1403,25 @@
                 outerGround: [0.04, 0.05, 0.11],
             },
             desert: {
-                road: [0.74, 0.58, 0.34],
-                sidewalk: [0.84, 0.70, 0.44],
+                road: [0.21, 0.24, 0.29],
+                sidewalk: [0.84, 0.78, 0.64],
                 park: [0.16, 0.78, 0.34],
-                path: [0.14, 0.68, 0.82],
-                plaza: [0.88, 0.74, 0.46],
-                lane: [0.96, 0.84, 0.54],
+                path: [0.12, 0.72, 0.88],
+                plaza: [0.87, 0.72, 0.44],
+                lane: [0.98, 0.88, 0.34],
                 border: [0.88, 0.52, 0.18],
-                fog: [0.52, 0.66, 0.82],
-                outerGround: [0.80, 0.64, 0.38],
+                fog: [0.46, 0.72, 0.94],
+                outerGround: [0.82, 0.67, 0.40],
             },
             medieval: {
-                road: [0.42, 0.40, 0.38],
-                sidewalk: [0.56, 0.52, 0.46],
+                road: [0.25, 0.27, 0.31],
+                sidewalk: [0.66, 0.62, 0.54],
                 park: [0.18, 0.78, 0.26],
-                path: [0.68, 0.58, 0.42],
-                plaza: [0.48, 0.46, 0.42],
-                lane: [0.62, 0.58, 0.52],
+                path: [0.72, 0.62, 0.46],
+                plaza: [0.54, 0.50, 0.44],
+                lane: [0.78, 0.74, 0.66],
                 border: [0.58, 0.42, 0.24],
-                fog: [0.26, 0.46, 0.68],
+                fog: [0.28, 0.50, 0.74],
                 outerGround: [0.16, 0.46, 0.20],
             },
             dockyard: {
@@ -1059,7 +1469,7 @@
         }
 
         function addNaturalOuterWorld(mb, worldSize, mapId, theme) {
-            const skirtPad = 3800;
+            const skirtPad = 4600;
             const zBase = -1.8;
 
             if (mapId === 'desert') {
@@ -1155,7 +1565,7 @@
             const maxBlock = blockCount + outerBlocks - 1;
             const gridMin = minBlock * blockSize;
             const gridMax = (maxBlock + 1) * blockSize;
-            const skirtPad = 3800;
+            const skirtPad = 4600;
 
             if (hasOuterCityGrid) {
                 // Far outer terrain skirt beyond the extended city blocks
@@ -1269,8 +1679,8 @@
             return [x * invW, y * invW, z * invW];
         }
 
-        const sunLen = Math.hypot(0.45, -0.38, 0.81);
-        const sunDir = [0.45 / sunLen, -0.38 / sunLen, 0.81 / sunLen];
+        const sunLen = Math.hypot(0.56, -0.44, 0.70);
+        const sunDir = [0.56 / sunLen, -0.44 / sunLen, 0.70 / sunLen];
         const fogColor = [0.16, 0.28, 0.48];
 
         return {
@@ -1282,11 +1692,108 @@
 
             buildCityGround,
 
-            beginFrame(cam, viewW, viewH) {
+            setGraphicsConfig(nextCfg = {}) {
+                if (typeof nextCfg.shadows === 'boolean') gfxConfig.shadows = nextCfg.shadows;
+                if (typeof nextCfg.bloom === 'boolean') gfxConfig.bloom = nextCfg.bloom;
+                if (typeof nextCfg.fog === 'boolean') gfxConfig.fog = nextCfg.fog;
+                if (typeof nextCfg.shadowSize === 'number' && nextCfg.shadowSize >= 512) {
+                    gfxConfig.shadowSize = nextCfg.shadowSize;
+                    ensureShadowTarget(gfxConfig.shadowSize);
+                }
+            },
+
+            getGraphicsConfig() {
+                return { ...gfxConfig };
+            },
+
+            renderShadowPass(cam, visibleObjects, fallingObjects = [], animTime = 0) {
+                if (!gfxConfig.shadows || !shadowProg || !shadowFBO) return;
+                const dist = 545 / Math.max(0.24, cam.zoom || 1);
+                const extent = Math.max(580, Math.min(1600, dist * 1.15));
+                const texelWorld = (extent * 2) / Math.max(1, activeShadowSize);
+                const cx = Math.round((cam.x || 0) / texelWorld) * texelWorld;
+                const cy = Math.round((cam.y || 0) / texelWorld) * texelWorld;
+
+                const lightDist = 1400;
+                const eye = [cx + sunDir[0] * lightDist, cy + sunDir[1] * lightDist, sunDir[2] * lightDist];
+                mat4Ortho(lightProjMat, -extent, extent, -extent, extent, 150, 3200);
+                mat4LookAt(lightViewMat, eye, [cx, cy, 0], [0, 0, 1]);
+                mat4Multiply(lightViewProjMat, lightProjMat, lightViewMat);
+
+                gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
+                gl.viewport(0, 0, activeShadowSize, activeShadowSize);
+                gl.disable(gl.STENCIL_TEST);
+                gl.disable(gl.BLEND);
+                gl.enable(gl.DEPTH_TEST);
+                gl.clearColor(1, 1, 1, 1);
+                gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+                gl.useProgram(shadowProg);
+                gl.disableVertexAttribArray(locs.aNormal);
+                gl.disableVertexAttribArray(locs.aColor);
+                gl.disableVertexAttribArray(locs.aPaint);
+                gl.enableVertexAttribArray(shadowLocs.aPos);
+                gl.uniformMatrix4fv(shadowLocs.uLightViewProj, false, lightViewProjMat);
+                currentBuffer = null;
+
+                function castShadowObj(obj, fallT = 0) {
+                    let z = obj.zBase ?? 2.0;
+                    let rx = 0, ry = 0, rz = obj.angle;
+                    let s = 1;
+                    if (fallT > 0) {
+                        z = (obj.zBase ?? 2.0) - fallT * fallT * 135;
+                        s = Math.max(0.42, 1 - fallT * 0.38);
+                        if (obj.fallDirX !== undefined) {
+                            const tilt = Math.min(1.25, fallT * 1.55);
+                            const cosA = Math.cos(-rz), sinA = Math.sin(-rz);
+                            const ldx = obj.fallDirX * cosA - obj.fallDirY * sinA;
+                            const ldy = obj.fallDirX * sinA + obj.fallDirY * cosA;
+                            ry = tilt * ldx;
+                            rx = -tilt * ldy;
+                        } else {
+                            rx = (obj.fallTiltX || 0.9) * fallT * 1.4;
+                            ry = (obj.fallTiltY || 0.7) * fallT * 1.4;
+                        }
+                    }
+                    if (obj.type === 'car' || obj.type === 'bus') {
+                        const meshKey = obj.type === 'bus' ? 'bus' : `car_${obj.variant || 'sedan'}`;
+                        const scale = obj.r * s;
+                        drawShadowMesh(meshes[meshKey], obj.x, obj.y, z + 1.4 * s, rx, ry, rz, scale, scale, scale);
+                        return;
+                    }
+                    const mesh = meshes[obj.type] || meshes.trash;
+                    const scale = obj.r * s;
+                    if (obj.type === 'drone' && fallT === 0) {
+                        z += 14 + Math.sin(animTime * 3.5 + obj.id) * 3.2;
+                        rz += animTime * 2.2;
+                    } else if (obj.type === 'ghost' && fallT === 0) {
+                        z += 8 + Math.sin(animTime * 4.0 + obj.id) * 3.5;
+                    }
+                    drawShadowMesh(mesh, obj.x, obj.y, z, rx, ry, rz, scale, scale, scale);
+                }
+
+                for (let i = 0; i < visibleObjects.length; i++) {
+                    castShadowObj(visibleObjects[i], 0);
+                }
+                for (let i = 0; i < fallingObjects.length; i++) {
+                    castShadowObj(fallingObjects[i], fallingObjects[i].fallProgress || 0);
+                }
+
+                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                gl.viewport(0, 0, canvas.width, canvas.height);
+                gl.useProgram(prog);
+                gl.enableVertexAttribArray(locs.aPos);
+                gl.enableVertexAttribArray(locs.aNormal);
+                gl.enableVertexAttribArray(locs.aColor);
+                gl.enableVertexAttribArray(locs.aPaint);
+                currentBuffer = null;
+            },
+
+            beginFrame(cam, viewW, viewH, animTime = 0) {
                 const aspect = Math.max(0.25, viewW / Math.max(1, viewH));
                 const portraitBoost = aspect < 1 ? Math.min(1.55, 1 / Math.pow(aspect, 0.5)) : 1;
-                const dist = (620 / Math.max(0.24, cam.zoom)) * portraitBoost;
-                const pitch = cam.pitch ?? 0.92; // radians from ground (~53 deg)
+                const dist = (545 / Math.max(0.24, cam.zoom)) * portraitBoost;
+                const pitch = cam.pitch ?? 0.68; // ~39 deg immersive 3D street angle
                 const yaw = cam.yaw ?? 0;
                 const fov = cam.fov ?? 0.80;
                 const sx = cam.shakeX || 0;
@@ -1315,11 +1822,22 @@
 
                 gl.useProgram(prog);
                 gl.uniformMatrix4fv(locs.uViewProj, false, viewProjMat);
+                gl.uniformMatrix4fv(locs.uLightViewProj, false, lightViewProjMat);
                 gl.uniform3fv(locs.uSunDir, sunDir);
                 gl.uniform3fv(locs.uCameraPos, eye);
                 gl.uniform3fv(locs.uFogColor, fogColor);
                 gl.uniform1f(locs.uFogStart, Math.max(1200, dist * 2.6));
                 gl.uniform1f(locs.uFogEnd, Math.max(3200, dist * 5.2 + 1200));
+                gl.uniform1f(locs.uFogEnabled, gfxConfig.fog ? 1.0 : 0.0);
+                gl.uniform1f(locs.uTime, animTime);
+                const shadowsActive = Boolean(gfxConfig.shadows && shadowFBO && shadowTex);
+                gl.uniform1f(locs.uShadowEnabled, shadowsActive ? 1.0 : 0.0);
+                gl.uniform1f(locs.uShadowTexel, 1.0 / Math.max(1, activeShadowSize || 1024));
+                if (shadowsActive) {
+                    gl.activeTexture(gl.TEXTURE0);
+                    gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+                    gl.uniform1i(locs.uShadowMap, 0);
+                }
 
                 return {
                     eye,
@@ -1404,25 +1922,27 @@
                     gl.disable(gl.BLEND);
                 }
 
-                // Directional sun-offset contact shadows under visible surface objects (outside holes)
-                gl.enable(gl.BLEND);
-                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-                gl.depthMask(false);
-                for (let i = 0; i < visibleObjects.length; i++) {
-                    const obj = visibleObjects[i];
-                    const isVehicle = obj.type === 'car' || obj.type === 'bus';
-                    const sx = isVehicle ? obj.r * 0.96 : obj.r * 1.02;
-                    const sy = isVehicle ? obj.r * 0.56 : obj.r * 1.02;
-                    const shadowOff = isVehicle ? obj.r * 0.16 : obj.r * 0.28;
-                    drawMesh(
-                        meshes.shadowDisc,
-                        obj.x - sunDir[0] * shadowOff,
-                        obj.y - sunDir[1] * shadowOff,
-                        (obj.zBase ?? 2.0) + 0.14, 0, 0, obj.angle, sx, sy, 1, null, null, 1, 0.36
-                    );
+                // Soft contact shadows fallback when real-time shadow map is off
+                if (!gfxConfig.shadows || !shadowFBO) {
+                    gl.enable(gl.BLEND);
+                    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                    gl.depthMask(false);
+                    for (let i = 0; i < visibleObjects.length; i++) {
+                        const obj = visibleObjects[i];
+                        const isVehicle = obj.type === 'car' || obj.type === 'bus';
+                        const sx = isVehicle ? obj.r * 0.96 : obj.r * 1.02;
+                        const sy = isVehicle ? obj.r * 0.56 : obj.r * 1.02;
+                        const shadowOff = isVehicle ? obj.r * 0.16 : obj.r * 0.28;
+                        drawMesh(
+                            meshes.shadowDisc,
+                            obj.x - sunDir[0] * shadowOff,
+                            obj.y - sunDir[1] * shadowOff,
+                            (obj.zBase ?? 2.0) + 0.14, 0, 0, obj.angle, sx, sy, 1, null, null, 1, 0.36
+                        );
+                    }
+                    gl.depthMask(true);
+                    gl.disable(gl.BLEND);
                 }
-                gl.depthMask(true);
-                gl.disable(gl.BLEND);
 
                 // 3. Deep 3D pit shafts & swirling vortex ONLY inside holes (stencil == 1)
                 gl.stencilFunc(gl.EQUAL, 1, 0xFF);
@@ -1431,7 +1951,8 @@
                 for (let i = 0; i < holes.length; i++) {
                     const h = holes[i];
                     if (!h.alive) continue;
-                    drawMesh(meshes.holePit, h.x, h.y, 0, 0, 0, 0, h.radius, h.radius, 1, null, null, 0, 1);
+                    const sc = resolveHoleSkinColors(h, animTime);
+                    drawMesh(meshes.holePit, h.x, h.y, 0, 0, 0, 0, h.radius, h.radius, 1, sc.pitCol, null, 0, 1);
                 }
                 gl.disable(gl.CULL_FACE);
 
@@ -1442,10 +1963,12 @@
                 for (let i = 0; i < holes.length; i++) {
                     const h = holes[i];
                     if (!h.alive) continue;
-                    const ringCol = hexToRgb(h.rimColor || h.skin.ring);
-                    drawMesh(meshes.vortex, h.x, h.y, -16, 0, 0, animTime * 2.4 + i, h.radius, h.radius, 1, ringCol, null, 1, 0.38);
-                    drawMesh(meshes.vortex, h.x, h.y, -46, 0, 0, -animTime * 3.1 + i, h.radius * 0.72, h.radius * 0.72, 1, ringCol, null, 1, 0.28);
-                    drawMesh(meshes.vortex, h.x, h.y, -84, 0, 0, animTime * 4.2 + i, h.radius * 0.48, h.radius * 0.48, 1, ringCol, null, 1, 0.20);
+                    const sc = resolveHoleSkinColors(h, animTime);
+                    const pulseScale = sc.style === 'pulse' ? (1 + Math.sin(animTime * 4.8 + i) * 0.06) : 1;
+                    const spinMult = sc.style === 'double' ? 1.35 : 1.0;
+                    drawMesh(meshes.vortex, h.x, h.y, -16, 0, 0, animTime * 2.4 * spinMult + i, h.radius * pulseScale, h.radius * pulseScale, 1, sc.innerCol, null, 1, 0.44);
+                    drawMesh(meshes.vortex, h.x, h.y, -46, 0, 0, -animTime * 3.1 * spinMult + i, h.radius * 0.72 * pulseScale, h.radius * 0.72 * pulseScale, 1, sc.ringCol, null, 1, 0.34);
+                    drawMesh(meshes.vortex, h.x, h.y, -84, 0, 0, animTime * 4.2 * spinMult + i, h.radius * 0.48, h.radius * 0.48, 1, sc.innerCol, null, 1, 0.24);
                 }
                 gl.depthMask(true);
                 gl.disable(gl.BLEND);
@@ -1456,30 +1979,46 @@
             drawHoleRims(holes, animTime = 0) {
                 gl.disable(gl.BLEND);
                 gl.enable(gl.DEPTH_TEST);
+                const JAW_SKINS = { shark: 1, teeth: 1, whale: 1, dracula: 1, godzilla: 1, monstrous: 1 };
+                const CROWN_SKINS = { magma: 1, solar: 1, volcano: 1, fire_bat: 1, gold: 1, prism: 1, cloud_rainbow: 1, unicorn: 1, gangnam: 1, hole_in_one: 1 };
                 for (let i = 0; i < holes.length; i++) {
                     const h = holes[i];
                     if (!h.alive) continue;
-                    const ringCol = hexToRgb(h.rimColor || h.skin.ring);
-                    drawMesh(meshes.holeRim, h.x, h.y, 0, 0, 0, 0, h.radius, h.radius, 1, ringCol, null, 1, 1);
+                    const sc = resolveHoleSkinColors(h, animTime);
+                    drawMesh(meshes.holeRim, h.x, h.y, 0, 0, 0, 0, h.radius, h.radius, 1, sc.ringCol, null, 1, 1);
+                    if (sc.style === 'double') {
+                        drawMesh(meshes.holeRim, h.x, h.y, 0.8, 0, 0, 0, h.radius * 0.90, h.radius * 0.90, 0.7, sc.innerCol, null, 1, 1);
+                    }
+                    const sid = h.skin && h.skin.id;
+                    if (JAW_SKINS[sid]) {
+                        drawMesh(meshes.sharkTeeth, h.x, h.y, 0, 0, 0, 0, h.radius, h.radius, 1, null, null, 0, 1);
+                    } else if (CROWN_SKINS[sid]) {
+                        drawMesh(meshes.flameCrown, h.x, h.y, 0, 0, 0, animTime * 0.45, h.radius, h.radius, 1, sc.innerCol, null, 1, 1);
+                    }
                 }
 
-                // Soft outer neon rim bloom & Titan / Player beacon rings
+                // Soft outer neon rim bloom & Titan / Player beacon rings (additive glow when bloom is enabled)
                 gl.enable(gl.BLEND);
-                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                gl.blendFunc(gl.SRC_ALPHA, gfxConfig.bloom ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
                 gl.depthMask(false);
                 for (let i = 0; i < holes.length; i++) {
                     const h = holes[i];
                     if (!h.alive) continue;
-                    const ringCol = hexToRgb(h.rimColor || h.skin.ring);
-                    drawMesh(meshes.shockwave, h.x, h.y, 2.3, 0, 0, animTime * 0.8, h.radius * 1.13, h.radius * 1.13, 1, ringCol, null, 1, 0.26);
+                    const sc = resolveHoleSkinColors(h, animTime);
+                    const bloomScale = sc.style === 'pulse' ? (1.14 + Math.sin(animTime * 5 + i) * 0.05) : 1.14;
+                    const bloomAlpha = (sc.style === 'pulse' ? (0.32 + Math.sin(animTime * 5 + i) * 0.08) : 0.30) * (gfxConfig.bloom ? 1.15 : 0.9);
+                    drawMesh(meshes.shockwave, h.x, h.y, 2.3, 0, 0, animTime * 0.8, h.radius * bloomScale, h.radius * bloomScale, 1, sc.ringCol, null, 1, bloomAlpha);
+                    if (gfxConfig.bloom) {
+                        drawMesh(meshes.shockwave, h.x, h.y, 2.1, 0, 0, -animTime * 0.5, h.radius * 1.24, h.radius * 1.24, 1, sc.ringCol, null, 1, 0.16);
+                    }
                     if (h.isPlayer) {
-                        const playerPulse = 1.18 + Math.sin(animTime * 4.2) * 0.03;
-                        drawMesh(meshes.shockwave, h.x, h.y, 2.6, 0, 0, -animTime * 1.1, h.radius * playerPulse, h.radius * playerPulse, 1, ringCol, null, 1, 0.36);
+                        const playerPulse = 1.20 + Math.sin(animTime * 4.2) * 0.03;
+                        drawMesh(meshes.shockwave, h.x, h.y, 2.6, 0, 0, -animTime * 1.1, h.radius * playerPulse, h.radius * playerPulse, 1, sc.innerCol, null, 1, 0.42);
                     }
                     if (!h.isTitan) continue;
-                    const pulse = 1.14 + Math.sin(animTime * 5 + i) * 0.05;
+                    const pulse = 1.16 + Math.sin(animTime * 5 + i) * 0.05;
                     const auraCol = [0.96, 0.62, 0.04]; // Gold (#f59e0b)
-                    drawMesh(meshes.shockwave, h.x, h.y, 3.8, 0, 0, animTime, h.radius * pulse, h.radius * pulse, 1, auraCol, null, 1, 0.78);
+                    drawMesh(meshes.shockwave, h.x, h.y, 3.8, 0, 0, animTime, h.radius * pulse, h.radius * pulse, 1, auraCol, null, 1, 0.80);
                 }
                 gl.depthMask(true);
                 gl.disable(gl.BLEND);
@@ -1490,12 +2029,27 @@
                 let z = obj.zBase ?? 2.0;
                 let rx = 0, ry = 0, rz = obj.angle;
                 let s = 1;
+                const clipInsidePit = fallT > 0.18;
 
                 if (fallT > 0) {
-                    z = (obj.zBase ?? 2.0) - fallT * fallT * 130;
-                    s = Math.max(0.15, 1 - fallT * 0.65);
-                    rx = (obj.fallTiltX || 0.9) * fallT * 1.4;
-                    ry = (obj.fallTiltY || 0.7) * fallT * 1.4;
+                    z = (obj.zBase ?? 2.0) - fallT * fallT * 135;
+                    s = Math.max(0.42, 1 - fallT * 0.38);
+                    if (obj.fallDirX !== undefined) {
+                        const tilt = Math.min(1.25, fallT * 1.55);
+                        const cosA = Math.cos(-rz), sinA = Math.sin(-rz);
+                        const ldx = obj.fallDirX * cosA - obj.fallDirY * sinA;
+                        const ldy = obj.fallDirX * sinA + obj.fallDirY * cosA;
+                        ry = tilt * ldx;
+                        rx = -tilt * ldy;
+                    } else {
+                        rx = (obj.fallTiltX || 0.9) * fallT * 1.4;
+                        ry = (obj.fallTiltY || 0.7) * fallT * 1.4;
+                    }
+                }
+                if (clipInsidePit) {
+                    gl.enable(gl.STENCIL_TEST);
+                    gl.stencilFunc(gl.EQUAL, 1, 0xFF);
+                    gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
                 }
 
                 if (obj.type === 'car' || obj.type === 'bus') {
@@ -1573,6 +2127,7 @@
                             }
                         }
                     }
+                    if (clipInsidePit) gl.disable(gl.STENCIL_TEST);
                     return;
                 }
 
@@ -1589,17 +2144,23 @@
                 } else if (obj.type === 'drone' && fallT === 0) {
                     z += 14 + Math.sin(animTime * 3.5 + obj.id) * 3.2;
                     rz += animTime * 2.2;
-                } else if ((obj.type === 'person' || obj.type === 'forklift' || obj.type === 'cart') && obj.moving && fallT === 0) {
-                    if (obj.type === 'person') z += Math.abs(Math.sin(obj.bouncePhase)) * 2.5;
+                } else if (obj.type === 'ghost' && fallT === 0) {
+                    z += 8 + Math.sin(animTime * 4.0 + obj.id) * 3.5;
+                    rz = Math.atan2(obj.vy || 0.01, obj.vx || 1);
+                } else if ((obj.type === 'person' || obj.type === 'forklift' || obj.type === 'cart' || obj.type === 'animal' || obj.type === 'android' || obj.type === 'zombie_prop' || obj.type === 'boat') && obj.moving && fallT === 0) {
+                    if (obj.type === 'person' || obj.type === 'animal' || obj.type === 'zombie_prop') {
+                        z += Math.abs(Math.sin(obj.bouncePhase)) * 2.2;
+                    }
                     rz = Math.atan2(obj.vy, obj.vx);
                 }
 
                 drawMesh(mesh, obj.x, obj.y, z, rx, ry, rz, scale, scale, scale, pCol, sCol, 0, 1);
+                if (clipInsidePit) gl.disable(gl.STENCIL_TEST);
             },
 
             drawEffects(visibleObjects, particles, shockwaves, animTime) {
                 gl.enable(gl.BLEND);
-                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                gl.blendFunc(gl.SRC_ALPHA, gfxConfig.bloom ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
                 gl.depthMask(false);
 
                 // Road-projected headlight beams, streetlamp light pools & police strobes (clipped outside holes)
@@ -1609,16 +2170,16 @@
                 for (let i = 0; i < visibleObjects.length; i++) {
                     const obj = visibleObjects[i];
                     if (obj.type === 'lamp') {
-                        drawMesh(meshes.lightPool, obj.x, obj.y, (obj.zBase ?? 2.0) + 0.22, 0, 0, 0, obj.r * 2.4, obj.r * 2.4, 1, lampPoolCol, null, 1, 0.14);
+                        drawMesh(meshes.lightPool, obj.x, obj.y, (obj.zBase ?? 2.0) + 0.22, 0, 0, 0, obj.r * 2.4, obj.r * 2.4, 1, lampPoolCol, null, 1, gfxConfig.bloom ? 0.20 : 0.14);
                         continue;
                     }
                     if ((obj.type !== 'car' && obj.type !== 'bus') || !obj.moving) continue;
                     const s = obj.r;
-                    drawMesh(meshes.headlightBeam, obj.x, obj.y, 0.45, 0, 0, obj.angle, s, s, 1, null, null, 1, 0.24);
+                    drawMesh(meshes.headlightBeam, obj.x, obj.y, 0.45, 0, 0, obj.angle, s, s, 1, null, null, 1, gfxConfig.bloom ? 0.30 : 0.24);
                     if (obj.variant === 'police') {
                         const strobe = Math.floor(animTime * 11 + obj.id) % 2 === 0;
                         const glowCol = strobe ? [1.0, 0.18, 0.22] : [0.22, 0.55, 1.0];
-                        drawMesh(meshes.unitBox, obj.x, obj.y, 0.35, 0, 0, obj.angle, s * 2.2, s * 2.2, 0.1, glowCol, null, 1, 0.14);
+                        drawMesh(meshes.unitBox, obj.x, obj.y, 0.35, 0, 0, obj.angle, s * 2.2, s * 2.2, 0.1, glowCol, null, 1, 0.16);
                     }
                 }
                 gl.disable(gl.STENCIL_TEST);
@@ -1632,6 +2193,7 @@
                 }
 
                 // 3D Particles (smoke puffs, sparks, debris chunks)
+                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
                 for (let i = 0; i < particles.length; i++) {
                     const p = particles[i];
                     const progress = 1 - p.life / p.maxLife;

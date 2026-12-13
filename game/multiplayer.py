@@ -1,7 +1,10 @@
+import re
 import secrets
 import threading
 import time
 from dataclasses import dataclass, field
+
+from .skins import VALID_SKINS
 
 ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 MAX_ROOM_PLAYERS = 8
@@ -18,7 +21,8 @@ MODE_DURATIONS = {
 VALID_MODES = {'classic', 'blitz', 'endless'}
 VALID_DIFFICULTIES = {'easy', 'normal', 'hard', 'extreme'}
 VALID_MAPS = {'metro', 'cyberpunk', 'desert', 'medieval', 'dockyard'}
-VALID_SKINS = {'cyan', 'magma', 'toxic', 'gold', 'galaxy', 'crimson'}
+VALID_SKIN_STYLES = {'swirl', 'pulse', 'double', 'rainbow'}
+HEX_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 
 
 class MultiplayerError(Exception):
@@ -35,6 +39,7 @@ class RoomPlayer:
     client_id: str
     name: str
     skin: str
+    custom_skin: dict | None = None
     is_host: bool = False
     ready: bool = False
     x: float = 1200.0
@@ -58,6 +63,7 @@ class RoomPlayer:
             'id': self.client_id,
             'name': self.name,
             'skin': self.skin,
+            'custom_skin': self.custom_skin,
             'is_host': self.is_host,
             'ready': self.ready,
             'connected': (now - self.last_seen) <= PLAYER_STALE_SECONDS,
@@ -209,6 +215,33 @@ class RoomManager:
         return skin if skin in VALID_SKINS else 'cyan'
 
     @staticmethod
+    def _clean_custom_skin(raw: dict | None) -> dict | None:
+        if not isinstance(raw, dict):
+            return None
+        ring = str(raw.get('ring', '#38bdf8')).strip()
+        inner = str(raw.get('inner', '#f472b6')).strip()
+        pit = str(raw.get('pit', '#0f172a')).strip()
+        glow = str(raw.get('glow', ring)).strip()
+        style = str(raw.get('style', 'swirl')).strip()
+        if not HEX_COLOR_RE.match(ring):
+            ring = '#38bdf8'
+        if not HEX_COLOR_RE.match(inner):
+            inner = '#f472b6'
+        if not HEX_COLOR_RE.match(pit):
+            pit = '#0f172a'
+        if not HEX_COLOR_RE.match(glow):
+            glow = ring
+        if style not in VALID_SKIN_STYLES:
+            style = 'swirl'
+        return {
+            'ring': ring.lower(),
+            'glow': glow.lower(),
+            'inner': inner.lower(),
+            'pit': pit.lower(),
+            'style': style,
+        }
+
+    @staticmethod
     def _clean_client_id(client_id: str) -> str:
         cleaned = (client_id or '').strip()[:64]
         if len(cleaned) < 4:
@@ -250,6 +283,7 @@ class RoomManager:
         client_id: str,
         player_name: str,
         skin: str,
+        custom_skin: dict | None = None,
         mode: str = 'classic',
         difficulty: str = 'normal',
         map_id: str = 'metro',
@@ -258,6 +292,7 @@ class RoomManager:
         cid = self._clean_client_id(client_id)
         name = self._clean_name(player_name)
         clean_skin = self._clean_skin(skin)
+        clean_custom = self._clean_custom_skin(custom_skin) if clean_skin == 'custom' else None
         clean_mode = mode if mode in VALID_MODES else 'classic'
         clean_diff = difficulty if difficulty in VALID_DIFFICULTIES else 'normal'
         clean_map = map_id if map_id in VALID_MAPS else 'metro'
@@ -272,6 +307,7 @@ class RoomManager:
                 client_id=cid,
                 name=name,
                 skin=clean_skin,
+                custom_skin=clean_custom,
                 is_host=True,
                 ready=True,
                 spawn_index=0,
@@ -315,10 +351,11 @@ class RoomManager:
             raise MultiplayerError('Room not found or expired.', status=404)
         return room
 
-    def join_room(self, *, code: str, client_id: str, player_name: str, skin: str) -> dict:
+    def join_room(self, *, code: str, client_id: str, player_name: str, skin: str, custom_skin: dict | None = None) -> dict:
         cid = self._clean_client_id(client_id)
         name = self._clean_name(player_name)
         clean_skin = self._clean_skin(skin)
+        clean_custom = self._clean_custom_skin(custom_skin) if clean_skin == 'custom' else None
         now = time.monotonic()
 
         with self._lock:
@@ -329,6 +366,7 @@ class RoomManager:
                 player = room.players[cid]
                 player.name = name
                 player.skin = clean_skin
+                player.custom_skin = clean_custom
                 player.last_seen = now
                 room.updated_at = now
                 return room.to_dict(now)
@@ -343,6 +381,7 @@ class RoomManager:
                 client_id=cid,
                 name=name,
                 skin=clean_skin,
+                custom_skin=clean_custom,
                 is_host=False,
                 ready=False,
                 spawn_index=room.next_spawn_index,
@@ -363,7 +402,15 @@ class RoomManager:
                 room.players[client_id].last_seen = now
             return room.to_dict(now, since_seq=since_seq)
 
-    def toggle_ready(self, *, code: str, client_id: str, ready: bool | None = None) -> dict:
+    def toggle_ready(
+        self,
+        *,
+        code: str,
+        client_id: str,
+        ready: bool | None = None,
+        skin: str | None = None,
+        custom_skin: dict | None = None,
+    ) -> dict:
         cid = self._clean_client_id(client_id)
         now = time.monotonic()
         with self._lock:
@@ -372,7 +419,11 @@ class RoomManager:
             if player is None:
                 raise MultiplayerError('You are not in this room.', status=403)
             player.last_seen = now
-            player.ready = (not player.ready) if ready is None else bool(ready)
+            if ready is not None or skin is None:
+                player.ready = (not player.ready) if ready is None else bool(ready)
+            if skin is not None:
+                player.skin = self._clean_skin(str(skin))
+                player.custom_skin = self._clean_custom_skin(custom_skin) if player.skin == 'custom' else None
             room.updated_at = now
             return room.to_dict(now)
 
@@ -453,6 +504,14 @@ class RoomManager:
 
             player.last_seen = now
             room.updated_at = now
+
+            if 'skin' in payload and isinstance(payload.get('skin'), str):
+                player.skin = self._clean_skin(payload['skin'])
+                player.custom_skin = (
+                    self._clean_custom_skin(payload.get('custom_skin'))
+                    if player.skin == 'custom'
+                    else None
+                )
 
             if room.status == 'playing':
                 for attr in ('x', 'y', 'vx', 'vy', 'mass', 'radius', 'max_radius'):

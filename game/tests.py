@@ -1,14 +1,16 @@
 import base64
 import json
 import urllib.parse
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
-from .models import GoogleAccount, MatchResult
+from .models import GoogleAccount, MatchResult, PlayerSkinProgress
 from .multiplayer import room_manager
+from .skins import STANDARD_SKIN_IDS, apply_match_to_stats, evaluate_skin_progress
 
 User = get_user_model()
 
@@ -594,3 +596,244 @@ class HoleGameTests(TestCase):
             content_type='application/json',
         )
         self.assertEqual(bad_client.status_code, 400)
+
+    def test_index_renders_skin_changer_and_expanded_skins(self):
+        response = self.client.get(reverse('game:index'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'skin-modal-overlay')
+        self.assertContains(response, 'graphics-modal-overlay')
+        self.assertContains(response, 'btn-hud-skin')
+        self.assertContains(response, 'btn-hud-graphics')
+        self.assertContains(response, 'btn-open-skin-changer')
+        self.assertContains(response, 'RGB Prism')
+        self.assertContains(response, 'Custom Forge')
+
+    def test_submit_score_accepts_new_and_custom_skins(self):
+        url = reverse('game:submit_score_api')
+        for skin_id in ('prism', 'cyber', 'custom'):
+            res = self.client.post(
+                url,
+                data=json.dumps({
+                    'player_name': f'Tester_{skin_id}',
+                    'skin': skin_id,
+                    'mode': 'classic',
+                    'difficulty': 'normal',
+                    'score': 420,
+                    'objects_eaten': 15,
+                    'holes_eaten': 0,
+                    'max_radius': 34.0,
+                    'rank': 1,
+                    'duration_seconds': 120,
+                }),
+                content_type='application/json',
+            )
+            self.assertEqual(res.status_code, 201)
+            self.assertEqual(res.json()['saved']['skin'], skin_id)
+
+    def test_multiplayer_live_skin_changer_and_custom_sanitization(self):
+        create_res = self.client.post(
+            reverse('game:mp_create_room_api'),
+            data=json.dumps({
+                'client_id': 'skin-host-1',
+                'player_name': 'SkinHost',
+                'skin': 'prism',
+                'mode': 'classic',
+                'difficulty': 'normal',
+                'map_id': 'metro',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(create_res.status_code, 201)
+        code = create_res.json()['room']['code']
+        self.assertEqual(create_res.json()['room']['players'][0]['skin'], 'prism')
+
+        # Update skin in waiting room to custom (invalid hex should sanitize cleanly)
+        ready_res = self.client.post(
+            reverse('game:mp_ready_api', kwargs={'code': code}),
+            data=json.dumps({
+                'client_id': 'skin-host-1',
+                'ready': True,
+                'skin': 'custom',
+                'custom_skin': {
+                    'ring': '#ff00aa',
+                    'inner': 'not-a-color',
+                    'pit': '#112233',
+                    'style': 'double',
+                },
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(ready_res.status_code, 200)
+        player = ready_res.json()['room']['players'][0]
+        self.assertEqual(player['skin'], 'custom')
+        self.assertEqual(player['custom_skin']['ring'], '#ff00aa')
+        self.assertEqual(player['custom_skin']['inner'], '#f472b6')
+        self.assertEqual(player['custom_skin']['pit'], '#112233')
+        self.assertEqual(player['custom_skin']['style'], 'double')
+
+        # Start match and change skin live mid-match via sync
+        start_res = self.client.post(
+            reverse('game:mp_start_api', kwargs={'code': code}),
+            data=json.dumps({'client_id': 'skin-host-1'}),
+            content_type='application/json',
+        )
+        self.assertEqual(start_res.status_code, 200)
+
+        sync_res = self.client.post(
+            reverse('game:mp_sync_api', kwargs={'code': code}),
+            data=json.dumps({
+                'client_id': 'skin-host-1',
+                'skin': 'cyber',
+                'x': 1200,
+                'y': 1200,
+                'since_seq': 0,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(sync_res.status_code, 200)
+        synced_player = sync_res.json()['room']['players'][0]
+        self.assertEqual(synced_player['skin'], 'cyber')
+        self.assertIsNone(synced_player['custom_skin'])
+
+    def test_unlock_challenges_ranks_streaks_holiday_and_secret_mastery(self):
+        # 1. Start with only starter skins unlocked (12 starter/custom skins)
+        base = evaluate_skin_progress(None)
+        self.assertEqual(base['unlocked_count'], 12)
+        self.assertEqual(base['rank']['id'], 'bronze')
+        self.assertFalse(base['skins']['rat']['unlocked'])
+        self.assertFalse(base['skins']['hole_in_one']['unlocked'])
+
+        # 2. Classic eating + pacifist + score + police stations + kills
+        day1 = date(2026, 12, 1)
+        prog, unlocked = apply_match_to_stats(
+            None,
+            {
+                'mode': 'classic',
+                'map_id': 'metro',
+                'skin': 'cyan',
+                'score': 2500,
+                'holes_eaten': 0,
+                'rank': 1,
+                'is_win': True,
+                'buildings_eaten': 80,
+                'cars_eaten': 55,
+                'humans_eaten': 0,
+                'police_eaten': 16,
+                'tombstones_eaten': 105,
+                'animals_eaten': 0,
+                'ate_all_police_stations': True,
+                'reached_max_size': True,
+            },
+            today=day1,
+        )
+        for expected in ('rat', 'teeth', 'whale', 'skull', 'red_hood', 'godzilla', 'cauldron', 'cloud_rainbow', 'doge', 'venom'):
+            self.assertIn(expected, unlocked)
+
+        # 3. 2-day streak unlocks Heart; 7-day streak unlocks Fidget Spinner
+        prog, unlocked2 = apply_match_to_stats(
+            prog['stats'],
+            {'mode': 'blitz', 'map_id': 'cyberpunk', 'skin': 'magma', 'score': 1500, 'holes_eaten': 10, 'rank': 1, 'is_win': True, 'max_kill_streak': 10, 'androids_eaten': 50, 'killed_venom': True},
+            today=day1 + timedelta(days=1),
+        )
+        for expected in ('heart', 'squirrel', 'zombie', 'terminator', 'spiderman', 'gangnam'):
+            self.assertIn(expected, unlocked2)
+
+        stats = prog['stats']
+        for d in range(2, 7):
+            prog, last_unlocked = apply_match_to_stats(stats, {'mode': 'classic', 'score': 500}, today=day1 + timedelta(days=d))
+            stats = prog['stats']
+        self.assertTrue(prog['skins']['fidget']['unlocked'])
+
+        # 4. Holiday + Rank + Completionist Secret Skin ("One For Hole, Hole In One")
+        full_stats = {
+            **stats,
+            'rank_xp': 40000,
+            'games_played': 500,
+            'total_wins': 25,
+            'classic_best_score': 120000,
+            'classic_max_buildings': 90,
+            'classic_cars_eaten': 100,
+            'classic_humans_eaten': 150,
+            'classic_police_eaten': 25,
+            'dockyard_ships_eaten': 60,
+            'total_tombstones_eaten': 250,
+            'cyber_androids_eaten': 60,
+            'ate_all_police_stations': 1,
+            'total_animals_eaten': 20,
+            'classic_max_kills': 12,
+            'blitz_max_kills': 12,
+            'best_kill_streak': 12,
+            'classic_holes_eaten': 550,
+            'classic_pacifist_wins': 1,
+            'classic_max_size_count': 3,
+            'classic_no_animal_wins': 1,
+            'no_human_wins': 1,
+            'killed_venom_and_won': 1,
+            'cyberpunk_wins': 1,
+            'total_ghosts_eaten': 55,
+            'total_zombies_eaten': 80,
+            'total_pumpkins_eaten': 125,
+            'max_daily_streak': 7,
+            'max_games_single_day': 27,
+            'skins_played': list(STANDARD_SKIN_IDS),
+        }
+        final_eval = evaluate_skin_progress(full_stats)
+        self.assertEqual(final_eval['rank']['id'], 'zen')
+        self.assertTrue(final_eval['skins']['lagoon']['unlocked'])
+        self.assertTrue(final_eval['skins']['frankenstein']['unlocked'])
+        self.assertTrue(final_eval['skins']['dracula']['unlocked'])
+        self.assertTrue(final_eval['skins']['unicorn']['unlocked'])
+        self.assertTrue(final_eval['skins']['pennywise']['unlocked'])
+        self.assertTrue(final_eval['skins']['sumo']['unlocked'])
+        self.assertTrue(final_eval['skins']['hole_in_one']['unlocked'])
+
+    def test_skin_progress_api_authenticated_and_guest(self):
+        # Guest evaluation (stateless)
+        guest_res = self.client.post(
+            reverse('game:skin_progress_api'),
+            data=json.dumps({
+                'match': {
+                    'mode': 'classic',
+                    'map_id': 'metro',
+                    'skin': 'cyan',
+                    'score': 1200,
+                    'holes_eaten': 0,
+                    'rank': 1,
+                    'is_win': True,
+                },
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(guest_res.status_code, 200)
+        self.assertIn('cauldron', guest_res.json()['newly_unlocked'])
+
+        # Authenticated user persistence in PlayerSkinProgress
+        user = User.objects.create_user(username='SkinMaster', password='password123')
+        self.client.force_login(user)
+
+        post_res = self.client.post(
+            reverse('game:skin_progress_api'),
+            data=json.dumps({
+                'match': {
+                    'mode': 'classic',
+                    'map_id': 'dockyard',
+                    'skin': 'cyan',
+                    'score': 2400,
+                    'ships_eaten': 52,
+                    'ghosts_eaten': 50,
+                    'rank': 1,
+                    'is_win': True,
+                },
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(post_res.status_code, 200)
+        data = post_res.json()
+        self.assertIn('pirate', data['newly_unlocked'])
+        self.assertIn('lagoon', data['newly_unlocked'])
+        self.assertTrue(PlayerSkinProgress.objects.filter(user=user).exists())
+
+        get_res = self.client.get(reverse('game:skin_progress_api'))
+        self.assertEqual(get_res.status_code, 200)
+        self.assertTrue(get_res.json()['progress']['skins']['pirate']['unlocked'])
+        self.assertTrue(get_res.json()['progress']['skins']['lagoon']['unlocked'])

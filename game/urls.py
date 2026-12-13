@@ -14,6 +14,7 @@ urlpatterns = [
     path('api/auth/logout/', views.logout_api, name='logout_api'),
     path('api/leaderboard/', views.leaderboard_api, name='leaderboard_api'),
     path('api/scores/', views.submit_score_api, name='submit_score_api'),
+    path('api/skins/progress/', views.skin_progress_api, name='skin_progress_api'),
     path('api/multiplayer/rooms/', views.multiplayer_rooms_api, name='mp_rooms_api'),
     path('api/multiplayer/rooms/create/', views.multiplayer_create_room_api, name='mp_create_room_api'),
     path('api/multiplayer/rooms/<str:code>/', views.multiplayer_room_detail_api, name='mp_room_detail_api'),

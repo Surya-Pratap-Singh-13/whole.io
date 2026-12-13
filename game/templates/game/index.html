@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>WHOLE.IO — Django Edition</title>
-    <link rel="stylesheet" href="{% static 'game/css/style.css' %}?v=3d16">
+    <link rel="stylesheet" href="{% static 'game/css/style.css' %}?v=3d20">
 </head>
 <body>
     <canvas id="game-canvas" aria-label="Whole.io 3D game arena"></canvas>
@@ -43,6 +43,8 @@
                 <span id="hud-map-badge" class="map-badge">🏙️ Metro</span>
                 <button id="btn-mute" class="icon-btn" type="button" title="Toggle Sound">🔊</button>
                 <button id="btn-music" class="icon-btn" type="button" title="Switch Soundtrack">🎵 Arcade</button>
+                <button id="btn-hud-skin" class="icon-btn" type="button" title="Change Hole Skin (K)">🎨 Skin</button>
+                <button id="btn-hud-graphics" class="icon-btn" type="button" title="Graphics Settings (G)">⚙️ Graphics</button>
                 <button id="btn-pause" class="icon-btn" type="button" title="Pause Match (P / Esc)">⏸ Pause</button>
                 <button id="btn-end-match" class="icon-btn danger" type="button" title="End Match">⏹ Finish</button>
             </div>
@@ -62,7 +64,7 @@
 
         <div class="hud-bottom-left">
             <div class="controls-hint">
-                Move: <strong>Mouse / WASD / Touch</strong> • 3D Camera: <strong>Q/E</strong> Rotate, <strong>Scroll</strong> Zoom, <strong>Right-Drag</strong> Orbit
+                Move: <strong>Mouse / WASD / Touch</strong> • 3D Camera: <strong>Q/E</strong> Rotate, <strong>Scroll</strong> Zoom, <strong>Right-Drag</strong> Orbit • <strong>K</strong> Skin Changer
             </div>
         </div>
 
@@ -188,12 +190,18 @@
                 </div>
 
                 <div class="form-group">
-                    <label>Hole Skin</label>
+                    <div class="label-row">
+                        <label>Hole Skin <span id="lobby-skin-count" class="skin-count-pill">12/57</span></label>
+                        <button id="btn-open-skin-changer" class="skin-customize-btn" type="button">🎨 Skin Changer</button>
+                    </div>
                     <div class="skin-grid" id="skin-selector"></div>
                 </div>
 
                 <div class="form-group">
-                    <label>Soundtrack</label>
+                    <div class="label-row">
+                        <label>Soundtrack</label>
+                        <button id="btn-lobby-graphics" class="skin-customize-btn" type="button">⚙️ Graphics: <span id="lobby-gfx-label">High</span></button>
+                    </div>
                     <div class="track-selector" id="track-selector"></div>
                     <p id="track-desc" class="difficulty-desc">125 BPM • Chiptune Arcade</p>
                 </div>
@@ -382,6 +390,143 @@
         </div>
     </div>
 
+    <!-- Hole Skin Changer Modal -->
+    <div id="skin-modal-overlay" class="overlay hidden">
+        <div class="glass-card skin-modal-card">
+            <div class="skin-modal-header">
+                <div>
+                    <span class="skin-modal-eyebrow">SKINS, RANKS &amp; CHALLENGES</span>
+                    <h2>Hole Skin Changer</h2>
+                </div>
+                <button id="btn-close-skin-modal" class="auth-close" type="button" aria-label="Close">✕</button>
+            </div>
+
+            <div class="skin-rank-banner" id="skin-rank-banner">
+                <div class="skin-rank-left">
+                    <span id="skin-rank-icon" class="skin-rank-icon">🥉</span>
+                    <div>
+                        <div class="skin-rank-title"><strong id="skin-rank-name">Bronze</strong> <span id="skin-rank-xp" class="skin-rank-xp">0 XP</span></div>
+                        <div class="skin-rank-bar-track"><div id="skin-rank-bar-fill" class="skin-rank-bar-fill"></div></div>
+                    </div>
+                </div>
+                <div class="skin-rank-stats">
+                    <span class="skin-mini-pill">Unlocked: <strong id="skin-unlocked-count">12/57</strong></span>
+                    <span class="skin-mini-pill">Streak: <strong id="skin-streak-count">0d</strong></span>
+                </div>
+            </div>
+
+            <div class="skin-preview-banner">
+                <div class="skin-preview-stage">
+                    <canvas id="skin-preview-canvas" width="144" height="144"></canvas>
+                </div>
+                <div class="skin-preview-meta">
+                    <div class="skin-preview-title-row">
+                        <strong id="skin-preview-name">Neon Cyan</strong>
+                        <span id="skin-preview-tag" class="skin-tag-pill">Starter</span>
+                    </div>
+                    <p id="skin-unlock-req" class="skin-preview-hint">Unlocked from start</p>
+                    <div class="skin-preview-actions">
+                        <button id="btn-skin-random" class="auth-btn" type="button">🎲 Random Unlocked</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="skin-category-tabs" id="skin-category-tabs"></div>
+            <div class="skin-modal-grid" id="skin-modal-grid"></div>
+
+            <div class="skin-custom-panel" id="skin-custom-panel">
+                <div class="skin-custom-header">
+                    <span class="skin-section-label">Custom Forge</span>
+                    <button id="btn-activate-custom" class="auth-btn primary" type="button">Use Custom</button>
+                </div>
+                <div class="skin-color-pickers">
+                    <label class="color-picker-item">
+                        <span>Rim Color</span>
+                        <input id="custom-ring-color" type="color" value="#38bdf8">
+                    </label>
+                    <label class="color-picker-item">
+                        <span>Vortex Core</span>
+                        <input id="custom-inner-color" type="color" value="#f472b6">
+                    </label>
+                    <label class="color-picker-item">
+                        <span>Pit Depth</span>
+                        <input id="custom-pit-color" type="color" value="#0f172a">
+                    </label>
+                </div>
+                <div class="skin-style-row" id="custom-style-selector">
+                    <button type="button" class="skin-style-btn active" data-style="swirl">Swirl</button>
+                    <button type="button" class="skin-style-btn" data-style="pulse">Pulse</button>
+                    <button type="button" class="skin-style-btn" data-style="double">Double Ring</button>
+                    <button type="button" class="skin-style-btn" data-style="rainbow">RGB Prism</button>
+                </div>
+            </div>
+
+            <button id="btn-skin-done" class="primary-btn" type="button">EQUIP &amp; CLOSE</button>
+        </div>
+    </div>
+
+    <!-- Graphics Settings Modal -->
+    <div id="graphics-modal-overlay" class="overlay hidden">
+        <div class="glass-card gfx-modal-card">
+            <div class="skin-modal-header">
+                <div>
+                    <span class="skin-modal-eyebrow">WEBGL 3D RENDERER</span>
+                    <h2>Graphics Settings</h2>
+                </div>
+                <div class="gfx-header-right">
+                    <span id="gfx-fps-readout" class="gfx-fps-pill">60 FPS</span>
+                    <button id="btn-close-gfx-modal" class="auth-close" type="button" aria-label="Close">✕</button>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label>Quality Preset</label>
+                <div class="gfx-preset-grid" id="gfx-preset-selector">
+                    <button type="button" class="gfx-btn" data-preset="low">Low</button>
+                    <button type="button" class="gfx-btn" data-preset="medium">Medium</button>
+                    <button type="button" class="gfx-btn active" data-preset="high">High</button>
+                    <button type="button" class="gfx-btn" data-preset="ultra">Ultra</button>
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label>Resolution Scale (HiDPI)</label>
+                <div class="gfx-preset-grid" id="gfx-res-selector">
+                    <button type="button" class="gfx-btn" data-res="0.75">75%</button>
+                    <button type="button" class="gfx-btn" data-res="1">100%</button>
+                    <button type="button" class="gfx-btn active" data-res="1.5">150%</button>
+                    <button type="button" class="gfx-btn" data-res="2">200%</button>
+                </div>
+            </div>
+
+            <div class="gfx-toggles-list">
+                <label class="gfx-toggle-row">
+                    <div>
+                        <strong>Real-Time Sun Shadows</strong>
+                        <span>Directional PCF soft shadows cast by buildings &amp; props</span>
+                    </div>
+                    <input id="gfx-toggle-shadows" type="checkbox" checked>
+                </label>
+                <label class="gfx-toggle-row">
+                    <div>
+                        <strong>Neon Bloom &amp; Glow</strong>
+                        <span>Additive halo around hole rims, beacons &amp; headlights</span>
+                    </div>
+                    <input id="gfx-toggle-bloom" type="checkbox" checked>
+                </label>
+                <label class="gfx-toggle-row">
+                    <div>
+                        <strong>Atmospheric Depth Fog</strong>
+                        <span>Exponential horizon haze &amp; distance blending</span>
+                    </div>
+                    <input id="gfx-toggle-fog" type="checkbox" checked>
+                </label>
+            </div>
+
+            <button id="btn-gfx-done" class="primary-btn" type="button">APPLY &amp; CLOSE</button>
+        </div>
+    </div>
+
     <!-- Pause Overlay -->
     <div id="pause-overlay" class="overlay hidden">
         <div class="glass-card pause-card">
@@ -406,6 +551,8 @@
 
             <div class="pause-actions">
                 <button id="btn-resume" class="primary-btn" type="button">RESUME</button>
+                <button id="btn-pause-skin" class="secondary-btn" type="button">🎨 CHANGE SKIN</button>
+                <button id="btn-pause-graphics" class="secondary-btn" type="button">⚙️ GRAPHICS SETTINGS</button>
                 <button id="btn-restart-paused" class="secondary-btn" type="button">RESTART MATCH</button>
                 <button id="btn-quit-lobby" class="secondary-btn" type="button">BACK TO LOBBY</button>
             </div>
@@ -440,6 +587,11 @@
                 </div>
             </div>
 
+            <div id="gameover-unlocks-wrap" class="gameover-unlocks-wrap hidden">
+                <div class="gameover-unlocks-title">🎉 New Skins Unlocked!</div>
+                <div id="gameover-unlocks-list" class="gameover-unlocks-list"></div>
+            </div>
+
             <div id="mp-standings-wrap" class="mp-standings-wrap hidden">
                 <div class="mp-standings-title">Multiplayer Match Standings</div>
                 <ol id="mp-standings-list" class="mp-standings-list"></ol>
@@ -455,12 +607,15 @@
     </div>
 
     {{ skins|json_script:"skins-data" }}
+    {{ skin_categories|json_script:"skin-categories-data" }}
+    {{ ranks|json_script:"ranks-data" }}
+    {{ initial_skin_progress|json_script:"initial-skin-progress-data" }}
     {{ difficulties|json_script:"difficulties-data" }}
     {{ arena_maps|json_script:"arena-maps-data" }}
     {{ initial_leaderboard|json_script:"initial-leaderboard-data" }}
     {{ initial_auth|json_script:"initial-auth-data" }}
-    <script src="{% static 'game/js/engine3d.js' %}?v=3d17"></script>
-    <script src="{% static 'game/js/soundtrack.js' %}?v=3d17"></script>
-    <script src="{% static 'game/js/game.js' %}?v=3d17"></script>
+    <script src="{% static 'game/js/engine3d.js' %}?v=3d23"></script>
+    <script src="{% static 'game/js/soundtrack.js' %}?v=3d23"></script>
+    <script src="{% static 'game/js/game.js' %}?v=3d23"></script>
 </body>
 </html>

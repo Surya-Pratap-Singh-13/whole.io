@@ -1,6 +1,8 @@
 from django.conf import settings
 from django.db import models
 
+from .skins import SKIN_CHOICES, default_stats_dict
+
 
 class MatchResult(models.Model):
     """Stores completed Whole.io match statistics for the leaderboard."""
@@ -27,14 +29,7 @@ class MatchResult(models.Model):
         (DIFFICULTY_EXTREME, 'Extreme'),
     ]
 
-    SKIN_CHOICES = [
-        ('cyan', 'Neon Cyan'),
-        ('magma', 'Magma Core'),
-        ('toxic', 'Toxic Lime'),
-        ('gold', 'Royal Gold'),
-        ('galaxy', 'Cosmic Violet'),
-        ('crimson', 'Crimson Edge'),
-    ]
+    SKIN_CHOICES = SKIN_CHOICES
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -44,7 +39,7 @@ class MatchResult(models.Model):
         related_name='match_results',
     )
     player_name = models.CharField(max_length=24)
-    skin = models.CharField(max_length=20, choices=SKIN_CHOICES, default='cyan')
+    skin = models.CharField(max_length=32, choices=SKIN_CHOICES, default='cyan')
     mode = models.CharField(max_length=16, choices=MODE_CHOICES, default=MODE_CLASSIC)
     difficulty = models.CharField(max_length=16, choices=DIFFICULTY_CHOICES, default=DIFFICULTY_NORMAL, db_index=True)
     score = models.PositiveIntegerField(db_index=True)
@@ -97,3 +92,18 @@ class GoogleAccount(models.Model):
 
     def __str__(self) -> str:
         return f'{self.email or self.google_sub} -> {self.user.username}'
+
+
+class PlayerSkinProgress(models.Model):
+    """Stores persistent Hole.io rank XP, challenge counters, streaks, and unlocked skins per user."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='skin_progress',
+    )
+    stats = models.JSONField(default=default_stats_dict)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self) -> str:
+        return f'SkinProgress({self.user.username})'

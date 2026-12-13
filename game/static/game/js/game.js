@@ -2,20 +2,23 @@
     'use strict';
 
     const skins = JSON.parse(document.getElementById('skins-data').textContent);
+    const skinCategories = JSON.parse(document.getElementById('skin-categories-data').textContent);
+    const initialSkinProgress = JSON.parse(document.getElementById('initial-skin-progress-data').textContent);
     const difficulties = JSON.parse(document.getElementById('difficulties-data').textContent);
     const arenaMaps = JSON.parse(document.getElementById('arena-maps-data').textContent);
     const initialLeaderboard = JSON.parse(document.getElementById('initial-leaderboard-data').textContent);
     const initialAuth = JSON.parse(document.getElementById('initial-auth-data').textContent);
 
     const SKIN_MAP = Object.fromEntries(skins.map((s) => [s.id, s]));
+    const PRESET_SKINS = skins.filter((s) => s.id !== 'custom');
     const DIFFICULTY_MAP = Object.fromEntries(difficulties.map((d) => [d.id, d]));
     const ARENA_MAP = Object.fromEntries(arenaMaps.map((m) => [m.id, m]));
-    const WORLD_SIZE = 3200;
+    const WORLD_SIZE = 4800;
     const BLOCK_SIZE = 400;
     const ROAD_WIDTH = 92;
     const GRID_CELL = 160;
     const BASE_RADIUS = 24;
-    const MAX_RADIUS = 420; // Up to 17.5m (Titan Tier 6 = 13.1m+)
+    const MAX_RADIUS = 480; // Up to 20.0m on expanded 12x12 arena
 
     const MODE_DURATION = {
         classic: 120,
@@ -94,11 +97,52 @@
     const btnBackLobby = document.getElementById('btn-back-lobby');
     const btnMute = document.getElementById('btn-mute');
     const btnMusic = document.getElementById('btn-music');
+    const btnHudSkin = document.getElementById('btn-hud-skin');
+    const btnHudGraphics = document.getElementById('btn-hud-graphics');
     const btnPause = document.getElementById('btn-pause');
     const btnEndMatch = document.getElementById('btn-end-match');
     const btnResume = document.getElementById('btn-resume');
+    const btnPauseSkin = document.getElementById('btn-pause-skin');
+    const btnPauseGraphics = document.getElementById('btn-pause-graphics');
+    const btnLobbyGraphics = document.getElementById('btn-lobby-graphics');
+    const lobbyGfxLabel = document.getElementById('lobby-gfx-label');
+    const graphicsModalOverlay = document.getElementById('graphics-modal-overlay');
+    const btnCloseGfxModal = document.getElementById('btn-close-gfx-modal');
+    const btnGfxDone = document.getElementById('btn-gfx-done');
+    const gfxPresetSelector = document.getElementById('gfx-preset-selector');
+    const gfxResSelector = document.getElementById('gfx-res-selector');
+    const gfxToggleShadows = document.getElementById('gfx-toggle-shadows');
+    const gfxToggleBloom = document.getElementById('gfx-toggle-bloom');
+    const gfxToggleFog = document.getElementById('gfx-toggle-fog');
+    const gfxFpsReadout = document.getElementById('gfx-fps-readout');
     const btnRestartPaused = document.getElementById('btn-restart-paused');
     const btnQuitLobby = document.getElementById('btn-quit-lobby');
+    const btnOpenSkinChanger = document.getElementById('btn-open-skin-changer');
+    const skinModalOverlay = document.getElementById('skin-modal-overlay');
+    const btnCloseSkinModal = document.getElementById('btn-close-skin-modal');
+    const btnSkinDone = document.getElementById('btn-skin-done');
+    const btnSkinRandom = document.getElementById('btn-skin-random');
+    const skinPreviewCanvas = document.getElementById('skin-preview-canvas');
+    const skinPreviewCtx = skinPreviewCanvas ? skinPreviewCanvas.getContext('2d') : null;
+    const skinPreviewName = document.getElementById('skin-preview-name');
+    const skinPreviewTag = document.getElementById('skin-preview-tag');
+    const skinModalGrid = document.getElementById('skin-modal-grid');
+    const skinCategoryTabs = document.getElementById('skin-category-tabs');
+    const skinUnlockReq = document.getElementById('skin-unlock-req');
+    const skinRankIcon = document.getElementById('skin-rank-icon');
+    const skinRankName = document.getElementById('skin-rank-name');
+    const skinRankXp = document.getElementById('skin-rank-xp');
+    const skinRankBarFill = document.getElementById('skin-rank-bar-fill');
+    const skinUnlockedCount = document.getElementById('skin-unlocked-count');
+    const skinStreakCount = document.getElementById('skin-streak-count');
+    const lobbySkinCount = document.getElementById('lobby-skin-count');
+    const gameoverUnlocksWrap = document.getElementById('gameover-unlocks-wrap');
+    const gameoverUnlocksList = document.getElementById('gameover-unlocks-list');
+    const btnActivateCustom = document.getElementById('btn-activate-custom');
+    const customRingColorInput = document.getElementById('custom-ring-color');
+    const customInnerColorInput = document.getElementById('custom-inner-color');
+    const customPitColorInput = document.getElementById('custom-pit-color');
+    const customStyleSelector = document.getElementById('custom-style-selector');
     const pauseScoreEl = document.getElementById('pause-score');
     const pauseSizeEl = document.getElementById('pause-size');
     const pauseTimeEl = document.getElementById('pause-time');
@@ -186,6 +230,93 @@
     if (!DIFFICULTY_MAP[selectedDifficulty]) selectedDifficulty = 'normal';
     let selectedSkin = localStorage.getItem('hole_skin') || 'cyan';
     if (!SKIN_MAP[selectedSkin]) selectedSkin = 'cyan';
+    const DEFAULT_CUSTOM_SKIN = {
+        ring: '#38bdf8',
+        glow: '#a855f7',
+        inner: '#f472b6',
+        pit: '#0f172a',
+        style: 'swirl',
+    };
+    let customSkinConfig = { ...DEFAULT_CUSTOM_SKIN };
+    try {
+        const savedCustom = JSON.parse(localStorage.getItem('hole_custom_skin') || 'null');
+        if (savedCustom && typeof savedCustom === 'object') {
+            customSkinConfig = {
+                ring: /^#[0-9a-fA-F]{6}$/.test(savedCustom.ring || '') ? savedCustom.ring : DEFAULT_CUSTOM_SKIN.ring,
+                glow: /^#[0-9a-fA-F]{6}$/.test(savedCustom.glow || '') ? savedCustom.glow : (savedCustom.ring || DEFAULT_CUSTOM_SKIN.glow),
+                inner: /^#[0-9a-fA-F]{6}$/.test(savedCustom.inner || '') ? savedCustom.inner : DEFAULT_CUSTOM_SKIN.inner,
+                pit: /^#[0-9a-fA-F]{6}$/.test(savedCustom.pit || '') ? savedCustom.pit : DEFAULT_CUSTOM_SKIN.pit,
+                style: ['swirl', 'pulse', 'double', 'rainbow'].includes(savedCustom.style) ? savedCustom.style : 'swirl',
+            };
+        }
+    } catch (err) {
+        customSkinConfig = { ...DEFAULT_CUSTOM_SKIN };
+    }
+    let skinModalOpen = false;
+    let skinModalPausedSolo = false;
+    let selectedSkinCategory = 'all';
+    let previewedSkinId = selectedSkin;
+    let skinProgressState = initialSkinProgress || {
+        stats: {},
+        rank: { id: 'bronze', name: 'Bronze', icon: '🥉', xp: 0, progress_pct: 0 },
+        skins: {},
+        unlocked_ids: skins.filter((s) => s.is_starter).map((s) => s.id),
+        unlocked_count: 12,
+        total_count: skins.length,
+    };
+
+    function loadGuestSkinProgressFromStorage() {
+        try {
+            const raw = JSON.parse(localStorage.getItem('hole_guest_skin_progress') || 'null');
+            if (raw && raw.skins && raw.unlocked_ids) {
+                skinProgressState = raw;
+            }
+        } catch (err) {
+            // Keep default initial progress
+        }
+    }
+    if (!authState || !authState.authenticated) {
+        loadGuestSkinProgressFromStorage();
+    }
+
+    function isSkinUnlocked(skinId) {
+        const skin = SKIN_MAP[skinId];
+        if (!skin) return false;
+        if (skin.is_starter) return true;
+        const entry = skinProgressState && skinProgressState.skins && skinProgressState.skins[skinId];
+        if (entry) return Boolean(entry.unlocked);
+        return Array.isArray(skinProgressState.unlocked_ids) && skinProgressState.unlocked_ids.includes(skinId);
+    }
+
+    if (!isSkinUnlocked(selectedSkin)) {
+        selectedSkin = 'cyan';
+        previewedSkinId = 'cyan';
+    }
+
+    function resolveSkinObject(skinId, customOverride = null) {
+        if (skinId === 'custom') {
+            const base = SKIN_MAP.custom || { id: 'custom', name: 'Custom Forge', tag: 'Custom' };
+            const cfg = (customOverride && typeof customOverride === 'object') ? customOverride : customSkinConfig;
+            return {
+                ...base,
+                ring: cfg.ring || DEFAULT_CUSTOM_SKIN.ring,
+                glow: cfg.glow || cfg.ring || DEFAULT_CUSTOM_SKIN.glow,
+                inner: cfg.inner || DEFAULT_CUSTOM_SKIN.inner,
+                pit: cfg.pit || DEFAULT_CUSTOM_SKIN.pit,
+                style: cfg.style || 'swirl',
+            };
+        }
+        return SKIN_MAP[skinId] || skins[0];
+    }
+
+    function getHoleAccentColor(hole, animTime = state.animTime) {
+        const sk = (hole && hole.skin) || resolveSkinObject(selectedSkin);
+        if (sk.style === 'rainbow') {
+            const hue = Math.round(((animTime * 86) + (hole && hole.isPlayer ? 0 : 120)) % 360);
+            return `hsl(${hue}, 92%, 62%)`;
+        }
+        return sk.ring || '#22d3ee';
+    }
     let selectedMap = localStorage.getItem('hole_map') || 'metro';
     if (!ARENA_MAP[selectedMap]) selectedMap = 'metro';
     const TRACKS = (window.HoleSoundtrack && window.HoleSoundtrack.TRACKS) || [
@@ -337,9 +468,164 @@
     }
 
     // UI setup
+    function buildSwatchBackground(skinObj) {
+        if (skinObj.style === 'rainbow') {
+            return 'conic-gradient(#f43f5e, #facc15, #22c55e, #22d3ee, #a855f7, #f43f5e)';
+        }
+        const pit = skinObj.pit || '#020617';
+        const inner = skinObj.inner || skinObj.ring;
+        return `radial-gradient(circle at center, ${inner} 0%, ${pit} 68%, #020617 100%)`;
+    }
+
+    function syncCustomSkinInputs() {
+        if (customRingColorInput) customRingColorInput.value = customSkinConfig.ring;
+        if (customInnerColorInput) customInnerColorInput.value = customSkinConfig.inner;
+        if (customPitColorInput) customPitColorInput.value = customSkinConfig.pit;
+        if (customStyleSelector) {
+            customStyleSelector.querySelectorAll('.skin-style-btn').forEach((btn) => {
+                btn.classList.toggle('active', btn.dataset.style === customSkinConfig.style);
+            });
+        }
+    }
+
+    function updateSkinPreviewMeta() {
+        const shownId = SKIN_MAP[previewedSkinId] ? previewedSkinId : selectedSkin;
+        const activeSkin = resolveSkinObject(shownId);
+        const unlocked = isSkinUnlocked(shownId);
+        const progEntry = (skinProgressState.skins && skinProgressState.skins[shownId]) || { unlocked, progress: unlocked ? 1 : 0, target: 1 };
+        if (skinPreviewName) skinPreviewName.textContent = `${activeSkin.icon ? activeSkin.icon + ' ' : ''}${activeSkin.name}`;
+        if (skinPreviewTag) {
+            skinPreviewTag.textContent = shownId === 'custom'
+                ? `Custom • ${activeSkin.style}`
+                : (unlocked ? (activeSkin.tag || 'Unlocked') : 'Locked');
+        }
+        if (skinUnlockReq) {
+            if (unlocked) {
+                const playedBadge = progEntry.played_match ? ' • Played ✓' : '';
+                skinUnlockReq.textContent = `✅ Unlocked (${activeSkin.unlock_text || 'Ready to equip'})${playedBadge}`;
+            } else {
+                skinUnlockReq.textContent = `🔒 ${activeSkin.unlock_text} (${(progEntry.progress || 0).toLocaleString()} / ${(progEntry.target || 1).toLocaleString()})`;
+            }
+        }
+        if (btnActivateCustom) {
+            btnActivateCustom.textContent = selectedSkin === 'custom' ? 'Active' : 'Use Custom';
+        }
+    }
+
+    function renderSkinRankBanner() {
+        const rank = (skinProgressState && skinProgressState.rank) || { name: 'Bronze', icon: '🥉', xp: 0, progress_pct: 0 };
+        const stats = (skinProgressState && skinProgressState.stats) || {};
+        const unlockedCount = skinProgressState.unlocked_count ?? skins.filter((s) => isSkinUnlocked(s.id)).length;
+        const totalCount = skinProgressState.total_count ?? skins.length;
+        if (skinRankIcon) skinRankIcon.textContent = rank.icon || '🥉';
+        if (skinRankName) skinRankName.textContent = `${rank.name} Rank`;
+        if (skinRankXp) {
+            skinRankXp.textContent = rank.next_xp
+                ? `${(rank.xp || 0).toLocaleString()} / ${rank.next_xp.toLocaleString()} XP`
+                : `${(rank.xp || 0).toLocaleString()} XP (MAX)`;
+        }
+        if (skinRankBarFill) skinRankBarFill.style.width = `${rank.progress_pct || 0}%`;
+        if (skinUnlockedCount) skinUnlockedCount.textContent = `${unlockedCount}/${totalCount}`;
+        if (lobbySkinCount) lobbySkinCount.textContent = `${unlockedCount}/${totalCount}`;
+        if (skinStreakCount) skinStreakCount.textContent = `${stats.current_streak || 0}d (${stats.games_played || 0}g)`;
+    }
+
+    function renderSkinCategoryTabs() {
+        if (!skinCategoryTabs) return;
+        skinCategoryTabs.innerHTML = '';
+        for (const cat of skinCategories) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `skin-cat-tab ${cat.id === selectedSkinCategory ? 'active' : ''}`;
+            btn.textContent = cat.label;
+            btn.addEventListener('click', () => {
+                selectedSkinCategory = cat.id;
+                renderSkinCategoryTabs();
+                renderSkinModalGrid();
+            });
+            skinCategoryTabs.appendChild(btn);
+        }
+    }
+
+    function renderSkinModalGrid() {
+        if (!skinModalGrid) return;
+        skinModalGrid.innerHTML = '';
+        const filtered = selectedSkinCategory === 'all'
+            ? skins
+            : skins.filter((s) => s.category === selectedSkinCategory);
+
+        for (const baseSkin of filtered) {
+            const skin = resolveSkinObject(baseSkin.id);
+            const unlocked = isSkinUnlocked(skin.id);
+            const progEntry = (skinProgressState.skins && skinProgressState.skins[skin.id]) || { unlocked, progress: 0, target: 1 };
+            const isPreviewing = skin.id === previewedSkinId && !unlocked;
+
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `skin-modal-item ${skin.id === selectedSkin ? 'active' : ''} ${unlocked ? '' : 'locked'} ${isPreviewing ? 'previewing' : ''}`;
+            btn.dataset.skin = skin.id;
+            btn.title = skin.unlock_text || skin.name;
+
+            const swatch = document.createElement('span');
+            swatch.className = 'skin-modal-swatch';
+            swatch.style.border = `3px solid ${skin.ring}`;
+            swatch.style.boxShadow = `0 0 12px ${skin.glow}`;
+            swatch.style.background = buildSwatchBackground(skin);
+
+            const iconOverlay = document.createElement('span');
+            iconOverlay.className = 'skin-modal-icon';
+            iconOverlay.textContent = unlocked ? (skin.icon || '') : '🔒';
+            swatch.appendChild(iconOverlay);
+
+            const info = document.createElement('span');
+            info.className = 'skin-modal-info';
+            const nameEl = document.createElement('span');
+            nameEl.className = 'skin-modal-name';
+            nameEl.textContent = skin.name;
+            const tagEl = document.createElement('span');
+            tagEl.className = 'skin-modal-tag';
+            if (unlocked) {
+                tagEl.textContent = skin.id === 'custom' ? `Forge (${skin.style})` : (skin.tag || skin.style);
+            } else {
+                tagEl.textContent = `${(progEntry.progress || 0).toLocaleString()}/${(progEntry.target || 1).toLocaleString()}`;
+            }
+            info.append(nameEl, tagEl);
+
+            if (!unlocked && progEntry.target > 1) {
+                const bar = document.createElement('span');
+                bar.className = 'skin-modal-prog-bar';
+                const fill = document.createElement('span');
+                fill.className = 'skin-modal-prog-fill';
+                const pct = Math.min(100, Math.round(((progEntry.progress || 0) / progEntry.target) * 100));
+                fill.style.width = `${pct}%`;
+                bar.appendChild(fill);
+                info.appendChild(bar);
+            }
+
+            btn.append(swatch, info);
+            btn.addEventListener('click', () => {
+                previewedSkinId = skin.id;
+                if (unlocked) {
+                    applySelectedSkin(skin.id, { announce: true, syncServer: true });
+                } else {
+                    updateSkinPreviewMeta();
+                    renderSkinModalGrid();
+                    showToast(`Locked: ${skin.unlock_text}`, 2200);
+                }
+            });
+            skinModalGrid.appendChild(btn);
+        }
+    }
+
     function renderSkinButtons() {
         skinSelector.innerHTML = '';
-        for (const skin of skins) {
+        const unlockedList = skins.filter((s) => isSkinUnlocked(s.id));
+        const quickList = unlockedList.slice(0, 12);
+        if (selectedSkin && !quickList.some((s) => s.id === selectedSkin) && SKIN_MAP[selectedSkin]) {
+            quickList[quickList.length - 1] = SKIN_MAP[selectedSkin];
+        }
+        for (const baseSkin of quickList) {
+            const skin = resolveSkinObject(baseSkin.id);
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = `skin-btn ${skin.id === selectedSkin ? 'active' : ''}`;
@@ -349,17 +635,213 @@
             swatch.className = 'skin-swatch';
             swatch.style.border = `3px solid ${skin.ring}`;
             swatch.style.boxShadow = `0 0 10px ${skin.glow}`;
+            swatch.style.background = buildSwatchBackground(skin);
 
             const label = document.createElement('span');
-            label.textContent = skin.name.split(' ')[0];
+            label.textContent = skin.id === 'custom' ? 'Custom' : `${skin.icon ? skin.icon + ' ' : ''}${skin.name.split(' ')[0]}`;
 
             btn.append(swatch, label);
             btn.addEventListener('click', () => {
-                selectedSkin = skin.id;
-                localStorage.setItem('hole_skin', selectedSkin);
-                renderSkinButtons();
+                previewedSkinId = skin.id;
+                applySelectedSkin(skin.id, { announce: true, syncServer: true });
             });
             skinSelector.appendChild(btn);
+        }
+        renderSkinRankBanner();
+        renderSkinCategoryTabs();
+        renderSkinModalGrid();
+        updateSkinPreviewMeta();
+        syncCustomSkinInputs();
+    }
+
+    async function pushSkinToWaitingRoom() {
+        if (!mpState.room || state.phase !== 'lobby') return;
+        const me = mpState.room.players.find((p) => p.id === mpClientId);
+        try {
+            const data = await mpPost(
+                `/api/multiplayer/rooms/${encodeURIComponent(mpState.room.code)}/ready/`,
+                {
+                    ready: me ? me.ready : false,
+                    skin: selectedSkin,
+                    custom_skin: selectedSkin === 'custom' ? customSkinConfig : null,
+                }
+            );
+            renderMpRoomView(data.room);
+        } catch (err) {
+            // Room polling will reconcile if transient error occurs
+        }
+    }
+
+    function applySelectedSkin(nextSkinId, { announce = true, syncServer = true } = {}) {
+        const targetId = (SKIN_MAP[nextSkinId] && isSkinUnlocked(nextSkinId)) ? nextSkinId : 'cyan';
+        selectedSkin = targetId;
+        previewedSkinId = targetId;
+        localStorage.setItem('hole_skin', selectedSkin);
+        localStorage.setItem('hole_custom_skin', JSON.stringify(customSkinConfig));
+
+        const resolved = resolveSkinObject(selectedSkin);
+        if (state.player) {
+            state.player.skin = resolved;
+            state.player.rimColor = resolved.ring;
+            if (state.phase === 'playing' || state.phase === 'paused') {
+                spawnShockwave(state.player.x, state.player.y, state.player.radius * 1.45, getHoleAccentColor(state.player));
+            }
+        } else if (state.phase === 'lobby' && state.holes.length > 0) {
+            state.holes[0].skin = resolved;
+            state.holes[0].rimColor = resolved.ring;
+        }
+
+        renderSkinButtons();
+
+        if (announce && (state.phase === 'playing' || state.phase === 'paused')) {
+            showToast(`Skin equipped: ${resolved.name}`, 1600);
+            playEliminationSound('ui_popout');
+        }
+        if (syncServer && playType === 'multiplayer' && mpState.room && state.phase === 'lobby') {
+            pushSkinToWaitingRoom();
+        }
+    }
+
+    function renderSkinPreview(timeSec) {
+        if (!skinModalOpen || !skinPreviewCtx || !skinPreviewCanvas) return;
+        const w = skinPreviewCanvas.width;
+        const h = skinPreviewCanvas.height;
+        const cx = w / 2;
+        const cy = h / 2;
+        const skin = resolveSkinObject(SKIN_MAP[previewedSkinId] ? previewedSkinId : selectedSkin);
+
+        let ringCol = skin.ring || '#22d3ee';
+        let innerCol = skin.inner || ringCol;
+        let pitCol = skin.pit || '#082f49';
+        if (skin.style === 'rainbow') {
+            const hue = Math.round((timeSec * 86) % 360);
+            ringCol = `hsl(${hue}, 92%, 62%)`;
+            innerCol = `hsl(${(hue + 120) % 360}, 92%, 64%)`;
+            pitCol = `hsl(${(hue + 240) % 360}, 65%, 18%)`;
+        }
+
+        skinPreviewCtx.clearRect(0, 0, w, h);
+        const pulseAmt = skin.style === 'pulse' ? Math.sin(timeSec * 5) * 2.8 : 0;
+        const r = 46 + pulseAmt * 0.35;
+
+        // Outer neon aura
+        const aura = skinPreviewCtx.createRadialGradient(cx, cy, r * 0.72, cx, cy, r * 1.38);
+        aura.addColorStop(0, ringCol);
+        aura.addColorStop(0.55, 'rgba(0,0,0,0)');
+        skinPreviewCtx.save();
+        skinPreviewCtx.globalAlpha = skin.style === 'pulse' ? 0.38 : 0.28;
+        skinPreviewCtx.fillStyle = aura;
+        skinPreviewCtx.beginPath();
+        skinPreviewCtx.arc(cx, cy, r * 1.38, 0, Math.PI * 2);
+        skinPreviewCtx.fill();
+        skinPreviewCtx.restore();
+
+        // Deep pit interior
+        const pitGrad = skinPreviewCtx.createRadialGradient(cx, cy, 4, cx, cy, r);
+        pitGrad.addColorStop(0, '#020617');
+        pitGrad.addColorStop(0.55, pitCol);
+        pitGrad.addColorStop(1, '#020617');
+        skinPreviewCtx.fillStyle = pitGrad;
+        skinPreviewCtx.beginPath();
+        skinPreviewCtx.arc(cx, cy, r, 0, Math.PI * 2);
+        skinPreviewCtx.fill();
+
+        // Rotating vortex arcs inside pit
+        skinPreviewCtx.save();
+        skinPreviewCtx.translate(cx, cy);
+        const spin = skin.style === 'double' ? 1.35 : 1.0;
+        for (let layer = 0; layer < 2; layer++) {
+            const layerR = layer === 0 ? r * 0.72 : r * 0.44;
+            const dir = layer === 0 ? 1 : -1;
+            skinPreviewCtx.save();
+            skinPreviewCtx.rotate(timeSec * 2.2 * spin * dir);
+            skinPreviewCtx.strokeStyle = layer === 0 ? innerCol : ringCol;
+            skinPreviewCtx.globalAlpha = layer === 0 ? 0.7 : 0.55;
+            skinPreviewCtx.lineWidth = layer === 0 ? 3.2 : 2.5;
+            skinPreviewCtx.lineCap = 'round';
+            for (let k = 0; k < 3; k++) {
+                const a0 = (k * Math.PI * 2) / 3;
+                skinPreviewCtx.beginPath();
+                skinPreviewCtx.arc(0, 0, layerR, a0, a0 + 0.95);
+                skinPreviewCtx.stroke();
+            }
+            skinPreviewCtx.restore();
+        }
+        skinPreviewCtx.restore();
+
+        // Outer rim collar
+        skinPreviewCtx.strokeStyle = ringCol;
+        skinPreviewCtx.lineWidth = 5.5;
+        skinPreviewCtx.beginPath();
+        skinPreviewCtx.arc(cx, cy, r, 0, Math.PI * 2);
+        skinPreviewCtx.stroke();
+
+        // Double ring inner accent
+        if (skin.style === 'double') {
+            skinPreviewCtx.strokeStyle = innerCol;
+            skinPreviewCtx.lineWidth = 2.6;
+            skinPreviewCtx.beginPath();
+            skinPreviewCtx.arc(cx, cy, r * 0.85, 0, Math.PI * 2);
+            skinPreviewCtx.stroke();
+        }
+
+        // 3D-style shark jaw teeth or outer flame/starburst spikes in preview
+        const jawSkins = new Set(['shark', 'teeth', 'whale', 'dracula', 'godzilla', 'monstrous']);
+        const crownSkins = new Set(['magma', 'solar', 'volcano', 'fire_bat', 'gold', 'prism', 'cloud_rainbow', 'unicorn', 'gangnam', 'hole_in_one']);
+        if (jawSkins.has(skin.id)) {
+            const teeth = 16;
+            const halfSpan = (Math.PI / teeth) * 0.56;
+            skinPreviewCtx.fillStyle = '#ffffff';
+            for (let i = 0; i < teeth; i++) {
+                const a = (i / teeth) * Math.PI * 2;
+                skinPreviewCtx.beginPath();
+                skinPreviewCtx.moveTo(cx + Math.cos(a - halfSpan) * (r * 0.96), cy + Math.sin(a - halfSpan) * (r * 0.96));
+                skinPreviewCtx.lineTo(cx + Math.cos(a + halfSpan) * (r * 0.96), cy + Math.sin(a + halfSpan) * (r * 0.96));
+                skinPreviewCtx.lineTo(cx + Math.cos(a) * (r * 0.72), cy + Math.sin(a) * (r * 0.72));
+                skinPreviewCtx.closePath();
+                skinPreviewCtx.fill();
+            }
+        } else if (crownSkins.has(skin.id)) {
+            const spikes = 14;
+            const halfSpan = (Math.PI / spikes) * 0.45;
+            skinPreviewCtx.fillStyle = innerCol;
+            for (let i = 0; i < spikes; i++) {
+                const a = (i / spikes) * Math.PI * 2 + timeSec * 0.45;
+                skinPreviewCtx.beginPath();
+                skinPreviewCtx.moveTo(cx + Math.cos(a - halfSpan) * (r * 1.02), cy + Math.sin(a - halfSpan) * (r * 1.02));
+                skinPreviewCtx.lineTo(cx + Math.cos(a + halfSpan) * (r * 1.02), cy + Math.sin(a + halfSpan) * (r * 1.02));
+                skinPreviewCtx.lineTo(cx + Math.cos(a) * (r * 1.24), cy + Math.sin(a) * (r * 1.24));
+                skinPreviewCtx.closePath();
+                skinPreviewCtx.fill();
+            }
+        }
+    }
+
+    function openSkinChangerModal() {
+        if (!skinModalOverlay) return;
+        if (gfxModalOpen) closeGraphicsModal();
+        if (state.phase === 'playing' && !mpState.active) {
+            skinModalPausedSolo = true;
+            pauseMatch({ showOverlay: false });
+        } else {
+            skinModalPausedSolo = false;
+        }
+        skinModalOpen = true;
+        previewedSkinId = selectedSkin;
+        renderSkinButtons();
+        skinModalOverlay.classList.remove('hidden');
+        renderSkinPreview(performance.now() * 0.001);
+    }
+
+    function closeSkinChangerModal() {
+        if (!skinModalOverlay || !skinModalOpen) return;
+        skinModalOpen = false;
+        skinModalOverlay.classList.add('hidden');
+        if (skinModalPausedSolo && state.phase === 'paused') {
+            skinModalPausedSolo = false;
+            resumeMatch();
+        } else {
+            skinModalPausedSolo = false;
         }
     }
 
@@ -546,23 +1028,109 @@
         });
     }
 
-    // Resize handling
+    // Resize handling & Graphics Settings
+    const GFX_PRESETS = {
+        low: { preset: 'low', resolutionScale: 0.75, shadows: false, shadowSize: 1024, bloom: false, fog: false },
+        medium: { preset: 'medium', resolutionScale: 1.0, shadows: true, shadowSize: 1024, bloom: true, fog: true },
+        high: { preset: 'high', resolutionScale: 1.5, shadows: true, shadowSize: 1536, bloom: true, fog: true },
+        ultra: { preset: 'ultra', resolutionScale: 2.0, shadows: true, shadowSize: 2048, bloom: true, fog: true },
+    };
+    let gfxSettings = { ...GFX_PRESETS.high };
+    try {
+        const savedGfx = JSON.parse(localStorage.getItem('hole_graphics_settings') || 'null');
+        if (savedGfx && typeof savedGfx === 'object') {
+            gfxSettings = {
+                preset: GFX_PRESETS[savedGfx.preset] ? savedGfx.preset : 'custom',
+                resolutionScale: [0.75, 1, 1.5, 2].includes(Number(savedGfx.resolutionScale)) ? Number(savedGfx.resolutionScale) : 1.5,
+                shadows: typeof savedGfx.shadows === 'boolean' ? savedGfx.shadows : true,
+                shadowSize: Number(savedGfx.shadowSize) >= 1024 ? Number(savedGfx.shadowSize) : 1536,
+                bloom: typeof savedGfx.bloom === 'boolean' ? savedGfx.bloom : true,
+                fog: typeof savedGfx.fog === 'boolean' ? savedGfx.fog : true,
+            };
+        }
+    } catch (err) {
+        gfxSettings = { ...GFX_PRESETS.high };
+    }
+    let gfxModalOpen = false;
+    let gfxModalPausedSolo = false;
+
     let viewW = window.innerWidth;
     let viewH = window.innerHeight;
     function handleResize() {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const hudDpr = Math.min(window.devicePixelRatio || 1, 2);
+        const renderScale = Math.min(2.2, Math.max(0.5, gfxSettings.resolutionScale || 1.5));
         viewW = window.innerWidth;
         viewH = window.innerHeight;
-        overlayCanvas.width = Math.floor(viewW * dpr);
-        overlayCanvas.height = Math.floor(viewH * dpr);
-        overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        overlayCanvas.width = Math.floor(viewW * hudDpr);
+        overlayCanvas.height = Math.floor(viewH * hudDpr);
+        overlayCtx.setTransform(hudDpr, 0, 0, hudDpr, 0, 0);
         if (engine3d) {
-            engine3d.resize(viewW, viewH, dpr);
+            engine3d.resize(viewW, viewH, renderScale);
         } else {
-            canvas.width = Math.floor(viewW * dpr);
-            canvas.height = Math.floor(viewH * dpr);
+            canvas.width = Math.floor(viewW * renderScale);
+            canvas.height = Math.floor(viewH * renderScale);
         }
     }
+
+    function applyGraphicsSettings(save = true) {
+        if (save) {
+            localStorage.setItem('hole_graphics_settings', JSON.stringify(gfxSettings));
+        }
+        if (engine3d && engine3d.setGraphicsConfig) {
+            engine3d.setGraphicsConfig({
+                shadows: gfxSettings.shadows,
+                shadowSize: gfxSettings.shadowSize,
+                bloom: gfxSettings.bloom,
+                fog: gfxSettings.fog,
+            });
+        }
+        handleResize();
+        if (lobbyGfxLabel) {
+            lobbyGfxLabel.textContent = gfxSettings.preset === 'custom'
+                ? 'Custom'
+                : gfxSettings.preset.charAt(0).toUpperCase() + gfxSettings.preset.slice(1);
+        }
+        if (gfxPresetSelector) {
+            gfxPresetSelector.querySelectorAll('.gfx-btn').forEach((btn) => {
+                btn.classList.toggle('active', btn.dataset.preset === gfxSettings.preset);
+            });
+        }
+        if (gfxResSelector) {
+            gfxResSelector.querySelectorAll('.gfx-btn').forEach((btn) => {
+                btn.classList.toggle('active', Number(btn.dataset.res) === Number(gfxSettings.resolutionScale));
+            });
+        }
+        if (gfxToggleShadows) gfxToggleShadows.checked = Boolean(gfxSettings.shadows);
+        if (gfxToggleBloom) gfxToggleBloom.checked = Boolean(gfxSettings.bloom);
+        if (gfxToggleFog) gfxToggleFog.checked = Boolean(gfxSettings.fog);
+    }
+
+    function openGraphicsModal() {
+        if (!graphicsModalOverlay) return;
+        if (skinModalOpen) closeSkinChangerModal();
+        if (state.phase === 'playing' && !mpState.active) {
+            gfxModalPausedSolo = true;
+            pauseMatch({ showOverlay: false });
+        } else {
+            gfxModalPausedSolo = false;
+        }
+        gfxModalOpen = true;
+        applyGraphicsSettings(false);
+        graphicsModalOverlay.classList.remove('hidden');
+    }
+
+    function closeGraphicsModal() {
+        if (!graphicsModalOverlay || !gfxModalOpen) return;
+        gfxModalOpen = false;
+        graphicsModalOverlay.classList.add('hidden');
+        if (gfxModalPausedSolo && state.phase === 'paused') {
+            gfxModalPausedSolo = false;
+            resumeMatch();
+        } else {
+            gfxModalPausedSolo = false;
+        }
+    }
+
     window.addEventListener('resize', handleResize);
     window.addEventListener('orientationchange', () => {
         handleResize();
@@ -571,7 +1139,7 @@
     if (window.visualViewport) {
         window.visualViewport.addEventListener('resize', handleResize);
     }
-    handleResize();
+    applyGraphicsSettings(false);
 
     const parkBlocks = new Set();
 
@@ -584,13 +1152,20 @@
                 let isPark = false;
                 if (mapId === 'metro') {
                     // Central park around center + classic corner parks
-                    isPark = (gx >= 3 && gx <= 4 && gy >= 3 && gy <= 4) || ((gx + gy) % 3 === 0);
+                    const mid = blockCount / 2;
+                    isPark = (gx >= mid - 1 && gx <= mid && gy >= mid - 1 && gy <= mid) || ((gx + gy) % 3 === 0);
                 } else if (mapId === 'desert') {
-                    // Oasis pockets on outer quadrants
-                    isPark = (gx === 1 && gy === 1) || (gx === 6 && gy === 1) || (gx === 1 && gy === 6) || (gx === 6 && gy === 6);
+                    // Oasis pockets on outer quadrants & inner ring
+                    isPark =
+                        (gx === 1 && gy === 1) ||
+                        (gx === blockCount - 2 && gy === 1) ||
+                        (gx === 1 && gy === blockCount - 2) ||
+                        (gx === blockCount - 2 && gy === blockCount - 2) ||
+                        (gx === 3 && gy === blockCount - 4) ||
+                        (gx === blockCount - 4 && gy === 3);
                 } else if (mapId === 'dockyard') {
                     // Harbor water slips along top/bottom piers
-                    isPark = (gy === 0 && gx % 2 === 1) || (gy === 7 && gx % 2 === 0);
+                    isPark = (gy === 0 && gx % 2 === 1) || (gy === blockCount - 1 && gx % 2 === 0);
                 } else {
                     isPark = ((gx + gy) % 3 === 0);
                 }
@@ -606,6 +1181,12 @@
     const OBJECT_DEFS = {
         // Tier 1: Alley (0 – 149 pts)
         person: { r: 7, minRadius: 16, requiredTier: 1, mass: 4, points: 12, height: 10 },
+        animal: { r: 10, minRadius: 20, requiredTier: 1, mass: 7, points: 24, height: 14 },
+        tombstone: { r: 11, minRadius: 21, requiredTier: 1, mass: 8, points: 28, height: 18 },
+        ghost: { r: 12, minRadius: 21, requiredTier: 1, mass: 9, points: 32, height: 18 },
+        zombie_prop: { r: 10, minRadius: 20, requiredTier: 1, mass: 8, points: 26, height: 16 },
+        pumpkin: { r: 11, minRadius: 20, requiredTier: 1, mass: 8, points: 26, height: 15 },
+        android: { r: 11, minRadius: 21, requiredTier: 1, mass: 10, points: 36, height: 18 },
         cone: { r: 8, minRadius: 18, requiredTier: 1, mass: 5, points: 16, height: 12 },
         hydrant: { r: 9, minRadius: 19, requiredTier: 1, mass: 6, points: 20, height: 14 },
         barrel: { r: 10, minRadius: 20, requiredTier: 1, mass: 7, points: 22, height: 15 },
@@ -623,6 +1204,7 @@
         palm: { r: 25, minRadius: 38, requiredTier: 2, mass: 30, points: 115, height: 36 },
         stall: { r: 27, minRadius: 40, requiredTier: 2, mass: 34, points: 130, height: 26 },
         tent: { r: 28, minRadius: 40, requiredTier: 2, mass: 36, points: 140, height: 28 },
+        boat: { r: 28, minRadius: 42, requiredTier: 2, mass: 42, points: 160, height: 28 },
         // Tier 3: District (800 – 2,999 pts)
         bus: { r: 34, minRadius: 68, requiredTier: 3, mass: 55, points: 210, height: 26 },
         container: { r: 38, minRadius: 70, requiredTier: 3, mass: 75, points: 280, height: 24 },
@@ -630,6 +1212,8 @@
         ruin: { r: 44, minRadius: 72, requiredTier: 3, mass: 105, points: 380, height: 34 },
         house: { r: 46, minRadius: 72, requiredTier: 3, mass: 115, points: 420, height: 42 },
         shop: { r: 54, minRadius: 76, requiredTier: 3, mass: 155, points: 560, height: 48 },
+        gas_station: { r: 52, minRadius: 74, requiredTier: 3, mass: 145, points: 540, height: 42 },
+        police_station: { r: 56, minRadius: 76, requiredTier: 3, mass: 165, points: 620, height: 50 },
         watchtower: { r: 58, minRadius: 80, requiredTier: 3, mass: 190, points: 680, height: 72 },
         warehouse: { r: 66, minRadius: 86, requiredTier: 3, mass: 240, points: 860, height: 52 },
         // Tier 4: Metropolis (Titan) (3,000+ pts)
@@ -779,14 +1363,14 @@
         camera: {
             x: WORLD_SIZE / 2,
             y: WORLD_SIZE / 2,
-            zoom: 1.15,
+            zoom: 1.22,
             zoomOffset: 1.0,
-            fov: 0.78,
+            fov: 0.80,
             shakeIntensity: 0,
             shakeX: 0,
             shakeY: 0,
             yaw: 0,
-            pitch: 0.90,
+            pitch: 0.68,
             fwdX: 0,
             fwdY: 1,
             rightX: 1,
@@ -797,6 +1381,7 @@
         mapConfig: ARENA_MAP.metro || arenaMaps[0],
         comboCount: 0,
         comboTimer: 0,
+        matchStats: null,
         input: {
             mouseX: viewW / 2,
             mouseY: viewH / 2,
@@ -913,11 +1498,14 @@
         const tierInfo = TIERS[newTier];
         const leveledUp = newTier > hole.tierIndex;
         hole.tierIndex = newTier;
-        hole.rimColor = tierInfo.rimColor;
+        hole.rimColor = (hole.skin && hole.skin.ring) || tierInfo.rimColor;
         hole.isTitan = newTier >= TIERS.length - 1;
+        if (hole.isPlayer && hole.isTitan && state.matchStats) {
+            state.matchStats.reached_max_size = true;
+        }
         if (leveledUp && announcePlayer && hole.isPlayer && state.phase === 'playing') {
             showToast(`TIER ${tierInfo.tier} UNLOCKED: ${tierInfo.name.toUpperCase()}!`, 2400);
-            spawnShockwave(hole.x, hole.y, hole.radius * 1.65, tierInfo.rimColor);
+            spawnShockwave(hole.x, hole.y, hole.radius * 1.65, getHoleAccentColor(hole));
             triggerCameraShake(newTier >= 2 ? 10 : 5);
         }
     }
@@ -1067,17 +1655,28 @@
                         vy: isDecorOnly ? 0 : (worldRand() - 0.5) * 65,
                     }));
                 }
+                if (!isDecorOnly) {
+                    for (let a = 0; a < 2; a++) {
+                        targetList.push(createWorldObject('android', bx + 40 + worldRand() * (bw - 80), by + 40 + worldRand() * (bw - 80), {
+                            moving: true,
+                            vx: (worldRand() - 0.5) * 36,
+                            vy: (worldRand() - 0.5) * 36,
+                        }));
+                    }
+                }
             } else if (!isCenterQuad) {
-                const offsets = isOuterRing ? [[0, 0]] : [[-68, -68], [68, 68]];
-                for (const [ox, oy] of offsets) {
-                    const bType = isOuterRing ? 'tower' : (worldRand() < 0.6 ? 'apartment' : 'shop');
+                const offsets = isOuterRing ? [[0, 0]] : [[-72, -72], [72, -72], [-72, 72], [72, 72]];
+                for (let oi = 0; oi < offsets.length; oi++) {
+                    const [ox, oy] = offsets[oi];
+                    let bType = isOuterRing ? 'tower' : (worldRand() < 0.5 ? 'apartment' : 'shop');
+                    if (!isOuterRing && oi === 0 && (gx + gy) % 4 === 0) bType = 'gas_station';
                     targetList.push(createWorldObject(bType, cx + ox, cy + oy, {
                         angle: 0,
                         color: worldRand() < 0.5 ? '#1e293b' : '#312e81',
                         roofColor: worldRand() < 0.5 ? '#00f0ff' : '#ff22cc',
                     }));
                 }
-                targetList.push(createWorldObject('billboard', cx + 78, cy - 78, { color: '#ff22cc' }));
+                targetList.push(createWorldObject('billboard', cx, cy, { color: '#ff22cc' }));
             }
         } else if (mapId === 'desert') {
             if (isPark) {
@@ -1141,6 +1740,15 @@
         } else if (mapId === 'dockyard') {
             if (isPark) {
                 targetList.push(createWorldObject('cargo_ship', cx, cy, { angle: 0 }));
+                if (!isDecorOnly) {
+                    for (let b = 0; b < 3; b++) {
+                        targetList.push(createWorldObject('boat', bx + 45 + worldRand() * (bw - 90), by + 45 + worldRand() * (bw - 90), {
+                            moving: true,
+                            vx: (worldRand() - 0.5) * 26,
+                            vy: (worldRand() - 0.5) * 26,
+                        }));
+                    }
+                }
             } else if (!isCenterQuad) {
                 const roll = worldRand();
                 if (isOuterRing && roll < 0.42) {
@@ -1181,20 +1789,41 @@
                         color: '#b45309',
                     }));
                 }
+                if (!isDecorOnly) {
+                    const animalCols = ['#d97706', '#f8fafc', '#94a3b8', '#a16207'];
+                    for (let i = 0; i < 2; i++) {
+                        targetList.push(createWorldObject('animal', bx + 40 + worldRand() * (bw - 80), by + 40 + worldRand() * (bw - 80), {
+                            color: animalCols[(gx + gy + i) % animalCols.length],
+                            roofColor: '#fde68a',
+                            moving: true,
+                            vx: (worldRand() - 0.5) * 32,
+                            vy: (worldRand() - 0.5) * 32,
+                        }));
+                    }
+                    if ((gx + gy) % 2 === 0) {
+                        targetList.push(createWorldObject('tombstone', bx + 36 + worldRand() * (bw - 72), by + 36 + worldRand() * (bw - 72)));
+                        targetList.push(createWorldObject('pumpkin', bx + 36 + worldRand() * (bw - 72), by + 36 + worldRand() * (bw - 72)));
+                    }
+                }
             } else if (!isCenterQuad) {
                 const roll = worldRand();
-                if (isOuterRing && roll < 0.45) {
+                if (isOuterRing && roll < 0.50) {
                     const pal = BUILDING_PALETTES[Math.floor(worldRand() * BUILDING_PALETTES.length)];
                     targetList.push(createWorldObject('tower', cx, cy, { angle: 0, color: pal.wall, roofColor: pal.roof }));
-                } else if (roll < 0.55) {
-                    for (const [ox, oy] of [[-68, -68], [68, 68]]) {
+                } else if (roll < 0.48) {
+                    // Dense mixed skyscraper + brick apartment corner block
+                    const corners = [[-72, -72], [72, -72], [-72, 72], [72, 72]];
+                    for (let ci = 0; ci < corners.length; ci++) {
+                        const [ox, oy] = corners[ci];
                         const pal = BUILDING_PALETTES[Math.floor(worldRand() * BUILDING_PALETTES.length)];
-                        targetList.push(createWorldObject('apartment', cx + ox, cy + oy, { angle: 0, color: pal.wall, roofColor: pal.roof }));
+                        const bType = ci === 0 ? 'tower' : (ci === 1 ? 'apartment' : (ci === 2 && (gx + gy) % 3 === 0 ? 'gas_station' : 'shop'));
+                        targetList.push(createWorldObject(bType, cx + ox, cy + oy, { angle: 0, color: pal.wall, roofColor: pal.roof }));
                     }
                 } else {
-                    for (const [ox, oy] of [[-75, -75], [75, -75], [-75, 75], [75, 75]]) {
+                    for (let ci = 0; ci < 4; ci++) {
+                        const [ox, oy] = [[-75, -75], [75, -75], [-75, 75], [75, 75]][ci];
                         const pal = BUILDING_PALETTES[Math.floor(worldRand() * BUILDING_PALETTES.length)];
-                        const bType = worldRand() < 0.55 ? 'house' : 'shop';
+                        const bType = ci === 0 && (gx + gy) % 4 === 1 ? 'gas_station' : (worldRand() < 0.45 ? 'house' : (worldRand() < 0.6 ? 'shop' : 'apartment'));
                         targetList.push(createWorldObject(bType, cx + ox, cy + oy, { angle: 0, color: pal.wall, roofColor: pal.roof }));
                     }
                 }
@@ -1203,11 +1832,11 @@
 
         // Sidewalk perimeter props
         const perimeterByMap = {
-            metro: ['person', 'person', 'cone', 'hydrant', 'trash', 'lamp', 'fence'],
-            cyberpunk: ['person', 'drone', 'cone', 'trash', 'lamp', 'fence'],
-            desert: ['person', 'barrel', 'fence', 'palm', 'bush'],
-            medieval: ['person', 'barrel', 'barrel', 'cart', 'fence', 'lamp'],
-            dockyard: ['person', 'barrel', 'cone', 'fence', 'lamp', 'trash'],
+            metro: ['person', 'person', 'cone', 'hydrant', 'trash', 'lamp', 'fence', 'pumpkin'],
+            cyberpunk: ['person', 'android', 'drone', 'cone', 'trash', 'lamp', 'fence'],
+            desert: ['person', 'barrel', 'fence', 'palm', 'bush', 'tombstone'],
+            medieval: ['person', 'barrel', 'tombstone', 'cart', 'fence', 'lamp', 'zombie_prop'],
+            dockyard: ['person', 'barrel', 'cone', 'fence', 'lamp', 'trash', 'ghost'],
         };
         const props = perimeterByMap[mapId] || perimeterByMap.metro;
         const propLimit = isDecorOnly ? 3 : props.length;
@@ -1221,12 +1850,12 @@
             else if (edge === 2) px = bx + 10;
             else px = bx + bw - 10;
 
-            const isPerson = pType === 'person';
+            const isWalker = pType === 'person' || pType === 'android' || pType === 'zombie_prop' || pType === 'ghost';
             targetList.push(createWorldObject(pType, px, py, {
                 color: CAR_COLORS[Math.floor(worldRand() * CAR_COLORS.length)],
-                moving: !isDecorOnly && isPerson,
-                vx: (!isDecorOnly && isPerson) ? (worldRand() - 0.5) * 28 : 0,
-                vy: (!isDecorOnly && isPerson) ? (worldRand() - 0.5) * 28 : 0,
+                moving: !isDecorOnly && isWalker,
+                vx: (!isDecorOnly && isWalker) ? (worldRand() - 0.5) * 28 : 0,
+                vy: (!isDecorOnly && isWalker) ? (worldRand() - 0.5) * 28 : 0,
             }));
         }
     }
@@ -1263,6 +1892,24 @@
                 const isOuterRing = gx === 0 || gx === blockCount - 1 || gy === 0 || gy === blockCount - 1;
                 populateBlockObjects(state.objects, gx, gy, mapId, blockCount, center, isPark, isOuterRing, false);
             }
+        }
+
+        // Dedicated Police Stations (placed in block centers on Metro/Cyberpunk/Dockyard) + Spooky park cluster
+        if (mapId === 'metro' || mapId === 'cyberpunk' || mapId === 'dockyard') {
+            const p1 = 2 * BLOCK_SIZE + BLOCK_SIZE * 0.5;
+            const p2 = (blockCount - 3) * BLOCK_SIZE + BLOCK_SIZE * 0.5;
+            state.objects.push(createWorldObject('police_station', p1, p1, { angle: 0 }));
+            state.objects.push(createWorldObject('police_station', p2, p2, { angle: 0 }));
+        }
+        for (let s = 0; s < 6; s++) {
+            const ang = (s / 6) * Math.PI * 2;
+            const sx = center + Math.cos(ang) * 640;
+            const sy = center + Math.sin(ang) * 640;
+            state.objects.push(createWorldObject(s % 3 === 0 ? 'ghost' : (s % 3 === 1 ? 'zombie_prop' : 'pumpkin'), sx, sy, {
+                moving: s % 3 !== 2,
+                vx: (worldRand() - 0.5) * 32,
+                vy: (worldRand() - 0.5) * 32,
+            }));
         }
 
         // Matching non-eatable teaser scenery outside the arena walls
@@ -1319,11 +1966,11 @@
     function spawnAmbientProp() {
         const mapId = state.mapId || selectedMap || 'metro';
         const poolByMap = {
-            metro: ['person', 'cone', 'hydrant', 'trash', 'bench', 'bush', 'car', 'tree'],
-            cyberpunk: ['person', 'cone', 'trash', 'fence', 'drone', 'car'],
-            desert: ['person', 'barrel', 'fence', 'palm', 'bush', 'cart'],
-            medieval: ['person', 'barrel', 'cart', 'fence', 'bush', 'stall', 'tree'],
-            dockyard: ['person', 'barrel', 'cone', 'fence', 'trash', 'forklift'],
+            metro: ['person', 'cone', 'hydrant', 'trash', 'bench', 'bush', 'car', 'tree', 'animal', 'tombstone', 'pumpkin', 'ghost', 'zombie_prop'],
+            cyberpunk: ['person', 'cone', 'trash', 'fence', 'drone', 'android', 'car', 'ghost'],
+            desert: ['person', 'barrel', 'fence', 'palm', 'bush', 'cart', 'tombstone', 'animal'],
+            medieval: ['person', 'barrel', 'cart', 'fence', 'bush', 'stall', 'tree', 'tombstone', 'zombie_prop', 'pumpkin'],
+            dockyard: ['person', 'barrel', 'cone', 'fence', 'trash', 'forklift', 'boat', 'ghost'],
         };
         const types = poolByMap[mapId] || poolByMap.metro;
         const type = types[Math.floor(Math.random() * types.length)];
@@ -1342,8 +1989,8 @@
         }));
     }
 
-    function createHole({ id, name, skinId, isPlayer, isBot = false, isRemote = false, x, y }) {
-        const skin = SKIN_MAP[skinId] || skins[0];
+    function createHole({ id, name, skinId, customSkin = null, isPlayer, isBot = false, isRemote = false, x, y }) {
+        const skin = resolveSkinObject(skinId, customSkin);
         return {
             id,
             name,
@@ -1363,7 +2010,7 @@
             targetRadius: BASE_RADIUS,
             maxRadius: BASE_RADIUS,
             tierIndex: 0,
-            rimColor: TIERS[0].rimColor,
+            rimColor: skin.ring,
             isTitan: false,
             score: 0,
             objectsEaten: 0,
@@ -1391,6 +2038,55 @@
             if (safe) return { x, y };
         }
         return { x: WORLD_SIZE / 2 - 340, y: WORLD_SIZE / 2 - 340 };
+    }
+
+    function resetMatchStats() {
+        const policeStations = state.objects.filter((o) => o.type === 'police_station').length;
+        state.matchStats = {
+            buildings_eaten: 0,
+            cars_eaten: 0,
+            humans_eaten: 0,
+            police_eaten: 0,
+            ships_eaten: 0,
+            tombstones_eaten: 0,
+            androids_eaten: 0,
+            animals_eaten: 0,
+            ghosts_eaten: 0,
+            zombies_eaten: 0,
+            pumpkins_eaten: 0,
+            police_stations_eaten: 0,
+            total_police_stations: policeStations,
+            current_kill_streak: 0,
+            max_kill_streak: 0,
+            reached_max_size: false,
+            killed_venom: false,
+            starting_skin: selectedSkin,
+        };
+    }
+
+    const BUILDING_TYPES_SET = new Set([
+        'house', 'shop', 'apartment', 'tower', 'warehouse', 'watchtower',
+        'pyramid', 'ruin', 'gas_station', 'police_station', 'clock_tower', 'cyber_spire',
+        'great_pyramid', 'castle_keep', 'gantry_crane',
+    ]);
+
+    function recordSwallowedObjectTelemetry(obj) {
+        const ms = state.matchStats;
+        if (!ms || !obj) return;
+        if (BUILDING_TYPES_SET.has(obj.type)) ms.buildings_eaten += 1;
+        if (obj.type === 'car' || obj.type === 'bus') {
+            ms.cars_eaten += 1;
+            if (obj.variant === 'police') ms.police_eaten += 1;
+        }
+        if (obj.type === 'person') ms.humans_eaten += 1;
+        if (obj.type === 'cargo_ship' || obj.type === 'container' || obj.type === 'boat') ms.ships_eaten += 1;
+        if (obj.type === 'tombstone') ms.tombstones_eaten += 1;
+        if (obj.type === 'android' || obj.type === 'drone') ms.androids_eaten += 1;
+        if (obj.type === 'animal') ms.animals_eaten += 1;
+        if (obj.type === 'ghost') ms.ghosts_eaten += 1;
+        if (obj.type === 'zombie_prop') ms.zombies_eaten += 1;
+        if (obj.type === 'pumpkin') ms.pumpkins_eaten += 1;
+        if (obj.type === 'police_station') ms.police_stations_eaten += 1;
     }
 
     function startMatch() {
@@ -1426,6 +2122,7 @@
 
         buildCityGround();
         populateCityObjects();
+        resetMatchStats();
 
         const pPos = { x: WORLD_SIZE * 0.5 - 260, y: WORLD_SIZE * 0.5 + 220 };
         state.player = createHole({
@@ -1439,15 +2136,15 @@
         state.holes.push(state.player);
         spawnEarlyCluster(pPos.x, pPos.y, state.mapId);
 
-        // Spawn AI rivals scaled by difficulty
+        // Spawn AI rivals scaled by difficulty (including occasional Venom rival for Spider-Man challenge)
         for (let idx = 0; idx < diffCfg.botCount; idx++) {
             const botName = BOT_NAMES[idx % BOT_NAMES.length];
             const pos = findSafeSpawn(260);
-            const skinObj = skins[(idx + 1) % skins.length];
+            const skinId = idx === 1 ? 'venom' : PRESET_SKINS[(idx + 1) % PRESET_SKINS.length].id;
             const bot = createHole({
                 id: `bot-${idx}`,
                 name: botName,
-                skinId: skinObj.id,
+                skinId,
                 isPlayer: false,
                 isBot: true,
                 x: pos.x,
@@ -1468,13 +2165,13 @@
 
         state.camera.x = state.player.x;
         state.camera.y = state.player.y;
-        state.camera.zoom = 1.15;
+        state.camera.zoom = 1.22;
         state.camera.fov = TIERS[0].fov;
         state.camera.shakeIntensity = 0;
         state.camera.shakeX = 0;
         state.camera.shakeY = 0;
         state.camera.yaw = 0;
-        state.camera.pitch = 0.90;
+        state.camera.pitch = 0.68;
         state.camera.zoomOffset = 1.0;
 
         state.input.touchActive = false;
@@ -1542,6 +2239,7 @@
 
         buildCityGround();
         populateCityObjects(room.seed);
+        resetMatchStats();
 
         const totalPlayers = Math.max(2, room.players.length);
         const me = room.players.find((p) => p.id === mpClientId) || room.players[0];
@@ -1558,6 +2256,7 @@
                     id: rp.id,
                     name: rp.name,
                     skinId: rp.skin,
+                    customSkin: rp.custom_skin,
                     isPlayer: true,
                     isBot: false,
                     isRemote: false,
@@ -1570,6 +2269,7 @@
                     id: rp.id,
                     name: rp.name,
                     skinId: rp.skin,
+                    customSkin: rp.custom_skin,
                     isPlayer: false,
                     isBot: false,
                     isRemote: true,
@@ -1595,7 +2295,7 @@
                 for (let idx = 0; idx < botCount; idx++) {
                     const botName = BOT_NAMES[idx % BOT_NAMES.length];
                     const pos = findSafeSpawn(260);
-                    const skinObj = skins[(idx + 1) % skins.length];
+                    const skinObj = PRESET_SKINS[(idx + 1) % PRESET_SKINS.length];
                     const bot = createHole({
                         id: `bot-${idx}`,
                         name: botName,
@@ -1627,13 +2327,13 @@
 
         state.camera.x = state.player.x;
         state.camera.y = state.player.y;
-        state.camera.zoom = 1.15;
+        state.camera.zoom = 1.22;
         state.camera.fov = TIERS[0].fov;
         state.camera.shakeIntensity = 0;
         state.camera.shakeX = 0;
         state.camera.shakeY = 0;
         state.camera.yaw = 0;
-        state.camera.pitch = 0.90;
+        state.camera.pitch = 0.68;
         state.camera.zoomOffset = 1.0;
 
         state.input.touchActive = false;
@@ -1683,11 +2383,12 @@
         state.shockwaves = [];
         state.holes = [];
         for (let i = 0; i < 6; i++) {
-            const skinObj = skins[i % skins.length];
+            const skinObj = i === 0 ? resolveSkinObject(selectedSkin) : PRESET_SKINS[i % PRESET_SKINS.length];
             const hole = createHole({
                 id: `attract-${i}`,
                 name: BOT_NAMES[i],
                 skinId: skinObj.id,
+                customSkin: i === 0 && selectedSkin === 'custom' ? customSkinConfig : null,
                 isPlayer: false,
                 x: 400 + Math.random() * (WORLD_SIZE - 800),
                 y: 400 + Math.random() * (WORLD_SIZE - 800),
@@ -1726,7 +2427,7 @@
             state.input.lastOrbitX = e.clientX;
             state.input.lastOrbitY = e.clientY;
             state.camera.yaw += dx * 0.008;
-            state.camera.pitch = Math.max(0.42, Math.min(1.32, state.camera.pitch + dy * 0.006));
+            state.camera.pitch = Math.max(0.38, Math.min(1.32, state.camera.pitch + dy * 0.006));
             return;
         }
         // Ignore synthetic mousemove fired by mobile browsers right after touch events
@@ -1819,7 +2520,35 @@
     window.addEventListener('touchcancel', handleTouchRelease);
 
     window.addEventListener('keydown', (e) => {
+        const tagName = (document.activeElement && document.activeElement.tagName) || '';
+        const isTyping = tagName === 'INPUT' || tagName === 'TEXTAREA';
+        if ((e.key === 'g' || e.key === 'G') && !isTyping && state.phase !== 'gameover') {
+            if (authOverlay && !authOverlay.classList.contains('hidden')) return;
+            e.preventDefault();
+            if (gfxModalOpen) closeGraphicsModal();
+            else openGraphicsModal();
+            return;
+        }
+        if ((e.key === 'k' || e.key === 'K') && !isTyping && state.phase !== 'gameover') {
+            if (authOverlay && !authOverlay.classList.contains('hidden')) return;
+            e.preventDefault();
+            if (gfxModalOpen) closeGraphicsModal();
+            if (skinModalOpen) closeSkinChangerModal();
+            else openSkinChangerModal();
+            return;
+        }
+        if (e.key === 'Escape' && gfxModalOpen) {
+            e.preventDefault();
+            closeGraphicsModal();
+            return;
+        }
+        if (e.key === 'Escape' && skinModalOpen) {
+            e.preventDefault();
+            closeSkinChangerModal();
+            return;
+        }
         if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
+            if (skinModalOpen || gfxModalOpen) return;
             if (state.phase === 'playing') {
                 e.preventDefault();
                 pauseMatch();
@@ -2123,7 +2852,7 @@
                 obj.x += obj.vx * dt;
                 obj.y += obj.vy * dt;
                 obj.bouncePhase += dt * 7;
-                if (obj.type === 'person') {
+                if (obj.type === 'person' || obj.type === 'animal' || obj.type === 'android' || obj.type === 'zombie_prop' || obj.type === 'ghost' || obj.type === 'boat') {
                     if (obj.x < 30 || obj.x > WORLD_SIZE - 30) obj.vx *= -1;
                     if (obj.y < 30 || obj.y > WORLD_SIZE - 30) obj.vy *= -1;
                 }
@@ -2202,6 +2931,38 @@
             hole.radius += (hole.targetRadius - hole.radius) * Math.min(1, dt * radiusLerp);
             if (hole.radius > hole.maxRadius) hole.maxRadius = hole.radius;
             syncHoleTier(hole, true);
+
+            // Skin trail particle emitter
+            const moveSpd = Math.hypot(hole.vx, hole.vy);
+            hole.trailTimer = (hole.trailTimer || 0) - dt;
+            if (moveSpd > 35 && hole.trailTimer <= 0 && state.particles.length < 220 && isNearViewport(hole.x, hole.y, 180)) {
+                hole.trailTimer = hole.isPlayer ? 0.045 : 0.095;
+                const trailType = (hole.skin && hole.skin.trail) || 'neon';
+                const backAng = Math.atan2(-hole.vy, -hole.vx) + (Math.random() - 0.5) * 0.9;
+                const dist = hole.radius * (0.95 + Math.random() * 0.15);
+                let trailCol = getHoleAccentColor(hole);
+                if (trailType === 'fire') trailCol = Math.random() < 0.5 ? '#f97316' : '#fde047';
+                else if (trailType === 'stars' || trailType === 'gold') trailCol = Math.random() < 0.5 ? '#facc15' : (hole.skin.inner || '#f8fafc');
+                else if (trailType === 'hearts') trailCol = Math.random() < 0.5 ? '#fb7185' : '#f43f5e';
+                else if (trailType === 'confetti') trailCol = CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
+                else if (trailType === 'spooky') trailCol = Math.random() < 0.5 ? '#a3e635' : '#c084fc';
+                else if (trailType === 'ice') trailCol = '#e0f2fe';
+                spawnParticle({
+                    x: hole.x + Math.cos(backAng) * dist,
+                    y: hole.y + Math.sin(backAng) * dist,
+                    z: 2 + Math.random() * 4,
+                    vx: Math.cos(backAng) * 18,
+                    vy: Math.sin(backAng) * 18,
+                    vz: trailType === 'bubbles' || trailType === 'fire' ? 24 : 8,
+                    gravity: trailType === 'bubbles' ? -12 : 18,
+                    size: Math.max(2.2, Math.min(5.5, hole.radius * 0.09)),
+                    grow: trailType === 'smoke' ? 8 : 2,
+                    life: 0.42 + Math.random() * 0.2,
+                    color: trailCol,
+                    alpha: 0.78,
+                    emissive: trailType !== 'smoke',
+                });
+            }
         }
 
         // Check object swallowing (+ Physics-driven clearance & Dockyard chain-reaction)
@@ -2222,7 +2983,14 @@
                     }
                     obj.fallingTo = hole;
                     obj.fallProgress = 0;
-                    obj.fallSpin = (Math.random() < 0.5 ? 1 : -1) * (3.8 + Math.random() * 4.2);
+                    const fdx = hole.x - obj.x;
+                    const fdy = hole.y - obj.y;
+                    const flen = Math.hypot(fdx, fdy) || 1;
+                    obj.fallDirX = fdx / flen;
+                    obj.fallDirY = fdy / flen;
+                    obj.fallSpin = BUILDING_TYPES_SET.has(obj.type)
+                        ? (Math.random() < 0.5 ? 1 : -1) * 0.65
+                        : (Math.random() < 0.5 ? 1 : -1) * (2.6 + Math.random() * 2.4);
                     obj.fallTiltX = (Math.random() - 0.5) * 1.6;
                     obj.fallTiltY = (Math.random() - 0.5) * 1.6;
                     state.falling.push(obj);
@@ -2251,7 +3019,7 @@
                             });
                         }
                         if (obj.r >= 30) {
-                            spawnShockwave(hole.x, hole.y, hole.radius * 1.35, hole.rimColor || hole.skin.ring);
+                            spawnShockwave(hole.x, hole.y, hole.radius * 1.35, getHoleAccentColor(hole));
                         }
                     }
 
@@ -2259,6 +3027,7 @@
                     const pts = applyHoleGain(hole, obj.mass, obj.points, diffCfg, true);
 
                     if (hole.isPlayer && state.phase === 'playing') {
+                        recordSwallowedObjectTelemetry(obj);
                         playSwallowSound(obj.r);
                         if (obj.type === 'car' || obj.type === 'bus') {
                             state.comboCount += 1;
@@ -2280,7 +3049,7 @@
                             z: 24,
                             text: `+${pts}`,
                             life: 0.75,
-                            color: hole.rimColor || hole.skin.ring,
+                            color: getHoleAccentColor(hole),
                         });
                     }
                 }
@@ -2300,13 +3069,19 @@
                 }
                 obj.fallingTo = hole;
                 obj.fallProgress = 0;
-                obj.fallSpin = 6.5;
+                const fdx = hole.x - obj.x;
+                const fdy = hole.y - obj.y;
+                const flen = Math.hypot(fdx, fdy) || 1;
+                obj.fallDirX = fdx / flen;
+                obj.fallDirY = fdy / flen;
+                obj.fallSpin = 1.4;
                 obj.fallTiltX = 1.2;
                 obj.fallTiltY = -0.9;
                 state.falling.push(obj);
                 hole.objectsEaten += 1;
                 const bonus = applyHoleGain(hole, obj.mass, obj.points * 1.5, diffCfg, true);
                 if (hole.isPlayer && state.phase === 'playing') {
+                    recordSwallowedObjectTelemetry(obj);
                     playEliminationSound('heavy_smash');
                     triggerCameraShake(8);
                     state.popups.push({
@@ -2367,6 +3142,16 @@
 
                     if (state.phase === 'playing') {
                         if (predator.isPlayer) {
+                            if (state.matchStats) {
+                                state.matchStats.current_kill_streak += 1;
+                                state.matchStats.max_kill_streak = Math.max(
+                                    state.matchStats.max_kill_streak,
+                                    state.matchStats.current_kill_streak
+                                );
+                                if (prey.skin && prey.skin.id === 'venom') {
+                                    state.matchStats.killed_venom = true;
+                                }
+                            }
                             playEliminationSound('rival_kill');
                             showToast(`Swallowed ${prey.name}! +${bonusScore}`, 2200);
                             state.popups.push({
@@ -2379,6 +3164,9 @@
                             });
                             spawnShockwave(predator.x, predator.y, predator.radius * 1.8, '#facc15');
                         } else if (prey.isPlayer) {
+                            if (state.matchStats) {
+                                state.matchStats.current_kill_streak = 0;
+                            }
                             playEliminationSound('player_down');
                             if (state.mode === 'endless') {
                                 endMatch(`Swallowed by ${predator.name}!`, true);
@@ -2391,18 +3179,17 @@
             }
         }
 
-        // Update falling animations (3D spiral tumble into the void)
+        // Update falling animations (directional lean over rim + drop inside pit)
         for (let i = state.falling.length - 1; i >= 0; i--) {
             const obj = state.falling[i];
-            obj.fallProgress += dt * 3.4;
-            obj.angle += (obj.fallSpin || 4) * dt;
+            obj.fallProgress += dt * 2.45;
+            obj.angle += (obj.fallSpin || 1.2) * dt;
             if (obj.fallingTo) {
                 const dx = obj.fallingTo.x - obj.x;
                 const dy = obj.fallingTo.y - obj.y;
-                // Inward pull + subtle orbital swirl
-                const swirl = 1.65;
-                obj.x += (dx * 9 - dy * swirl) * dt;
-                obj.y += (dy * 9 + dx * swirl) * dt;
+                const swirl = 1.1;
+                obj.x += (dx * 7.5 - dy * swirl) * dt;
+                obj.y += (dy * 7.5 + dx * swirl) * dt;
             }
             if (obj.fallProgress >= 1) {
                 state.falling.splice(i, 1);
@@ -2493,13 +3280,6 @@
             return;
         }
 
-        const frame = engine3d.beginFrame(state.camera, viewW, viewH);
-        state.camera.frame = frame;
-        state.camera.fwdX = frame.fwdX;
-        state.camera.fwdY = frame.fwdY;
-        state.camera.rightX = frame.rightX;
-        state.camera.rightY = frame.rightY;
-
         const aspectFactor = viewH > viewW ? Math.min(1.6, viewH / Math.max(1, viewW)) : 1;
         const span = (1150 * aspectFactor) / Math.max(0.32, state.camera.zoom);
         const visible = state.grid.queryRect(
@@ -2528,6 +3308,16 @@
                 }
             }
         }
+
+        if (engine3d.renderShadowPass) {
+            engine3d.renderShadowPass(state.camera, allVisible, state.falling, state.animTime);
+        }
+        const frame = engine3d.beginFrame(state.camera, viewW, viewH, state.animTime);
+        state.camera.frame = frame;
+        state.camera.fwdX = frame.fwdX;
+        state.camera.fwdY = frame.fwdY;
+        state.camera.rightX = frame.rightX;
+        state.camera.rightY = frame.rightY;
 
         const sortedHoles = [...state.holes].sort((a, b) => a.radius - b.radius);
 
@@ -2642,7 +3432,7 @@
 
             const dot = document.createElement('span');
             dot.className = 'color-dot';
-            dot.style.background = hole.rimColor || hole.skin.ring;
+            dot.style.background = getHoleAccentColor(hole);
 
             const nameSpan = document.createElement('span');
             nameSpan.className = 'live-name';
@@ -2684,12 +3474,12 @@
             const mx = (hole.x / WORLD_SIZE) * mw;
             const my = mh - (hole.y / WORLD_SIZE) * mh;
             const mr = Math.max(2.5, (hole.radius / WORLD_SIZE) * mw * 1.4);
-            minimapCtx.fillStyle = hole.isPlayer ? '#ffffff' : (hole.rimColor || hole.skin.ring);
+            minimapCtx.fillStyle = hole.isPlayer ? '#ffffff' : getHoleAccentColor(hole);
             minimapCtx.beginPath();
             minimapCtx.arc(mx, my, mr, 0, Math.PI * 2);
             minimapCtx.fill();
             if (hole.isPlayer) {
-                minimapCtx.strokeStyle = hole.rimColor || hole.skin.ring;
+                minimapCtx.strokeStyle = getHoleAccentColor(hole);
                 minimapCtx.lineWidth = 2;
                 minimapCtx.stroke();
             }
@@ -2702,6 +3492,16 @@
         stopMultiplayerSync();
         mpState.active = false;
         state.phase = 'gameover';
+        if (skinModalOpen) {
+            skinModalOpen = false;
+            skinModalPausedSolo = false;
+            if (skinModalOverlay) skinModalOverlay.classList.add('hidden');
+        }
+        if (gfxModalOpen) {
+            gfxModalOpen = false;
+            gfxModalPausedSolo = false;
+            if (graphicsModalOverlay) graphicsModalOverlay.classList.add('hidden');
+        }
         if (pauseOverlay) pauseOverlay.classList.add('hidden');
         if (btnPause) btnPause.textContent = '⏸ Pause';
         if (window.HoleSoundtrack) window.HoleSoundtrack.stop();
@@ -2760,6 +3560,73 @@
                 },
                 body: JSON.stringify({ client_id: mpClientId }),
             }).catch(() => {});
+        }
+
+        if (gameoverUnlocksWrap) gameoverUnlocksWrap.classList.add('hidden');
+        if (gameoverUnlocksList) gameoverUnlocksList.innerHTML = '';
+
+        // Evaluate & persist skin unlock progress, ranks, and streaks
+        try {
+            const ms = state.matchStats || {};
+            const ateAllPolice = ms.total_police_stations > 0 && ms.police_stations_eaten >= ms.total_police_stations;
+            const matchPayload = {
+                mode: state.mode,
+                map_id: state.mapId || selectedMap,
+                skin: p.skin.id,
+                score: p.score,
+                holes_eaten: p.holesEaten,
+                rank: playerRank,
+                is_win: playerRank === 1,
+                buildings_eaten: ms.buildings_eaten || 0,
+                cars_eaten: ms.cars_eaten || 0,
+                humans_eaten: ms.humans_eaten || 0,
+                police_eaten: ms.police_eaten || 0,
+                ships_eaten: ms.ships_eaten || 0,
+                tombstones_eaten: ms.tombstones_eaten || 0,
+                androids_eaten: ms.androids_eaten || 0,
+                animals_eaten: ms.animals_eaten || 0,
+                ghosts_eaten: ms.ghosts_eaten || 0,
+                zombies_eaten: ms.zombies_eaten || 0,
+                pumpkins_eaten: ms.pumpkins_eaten || 0,
+                max_kill_streak: ms.max_kill_streak || 0,
+                reached_max_size: Boolean(ms.reached_max_size),
+                ate_all_police_stations: ateAllPolice,
+                killed_venom: Boolean(ms.killed_venom),
+            };
+            const progRes = await fetch('/api/skins/progress/', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': getCookie('csrftoken'),
+                },
+                body: JSON.stringify({
+                    match: matchPayload,
+                    current_stats: (!authState || !authState.authenticated) ? (skinProgressState.stats || {}) : undefined,
+                }),
+            });
+            if (progRes.ok) {
+                const progData = await progRes.json();
+                if (progData.progress) {
+                    skinProgressState = progData.progress;
+                    if (!authState || !authState.authenticated) {
+                        localStorage.setItem('hole_guest_skin_progress', JSON.stringify(skinProgressState));
+                    }
+                    renderSkinButtons();
+                }
+                if (Array.isArray(progData.newly_unlocked) && progData.newly_unlocked.length > 0 && gameoverUnlocksWrap && gameoverUnlocksList) {
+                    progData.newly_unlocked.forEach((sid) => {
+                        const sk = SKIN_MAP[sid];
+                        if (!sk) return;
+                        const chip = document.createElement('span');
+                        chip.className = 'gameover-unlock-chip';
+                        chip.textContent = `${sk.icon || '✨'} ${sk.name}`;
+                        gameoverUnlocksList.appendChild(chip);
+                    });
+                    gameoverUnlocksWrap.classList.remove('hidden');
+                }
+            }
+        } catch (err) {
+            // Ignore skin progress sync errors
         }
 
         saveStatus.textContent = 'Saving score to Django leaderboard...';
@@ -2837,6 +3704,14 @@
             playerNameInput.value = authState.username;
             playerNameInput.readOnly = true;
             playerNameInput.title = 'Signed-in username is used on the leaderboard';
+            if (authState.skin_progress) {
+                skinProgressState = authState.skin_progress;
+                if (!isSkinUnlocked(selectedSkin)) {
+                    selectedSkin = 'cyan';
+                    previewedSkinId = 'cyan';
+                }
+                renderSkinButtons();
+            }
         } else {
             accountAvatar.removeAttribute('src');
             accountAvatar.classList.add('hidden');
@@ -2851,6 +3726,12 @@
             playerNameInput.readOnly = false;
             playerNameInput.title = '';
             playerNameInput.value = localStorage.getItem('hole_name') || '';
+            loadGuestSkinProgressFromStorage();
+            if (!isSkinUnlocked(selectedSkin)) {
+                selectedSkin = 'cyan';
+                previewedSkinId = 'cyan';
+            }
+            renderSkinButtons();
         }
     }
 
@@ -2978,7 +3859,7 @@
         }
     });
 
-    function pauseMatch() {
+    function pauseMatch({ showOverlay = true } = {}) {
         if (state.phase !== 'playing') return;
         state.phase = 'paused';
         state.input.touchActive = false;
@@ -2995,7 +3876,7 @@
         }
         if (pauseTimeEl) pauseTimeEl.textContent = hudTimer.textContent;
         if (btnPause) btnPause.textContent = '▶ Resume';
-        if (pauseOverlay) pauseOverlay.classList.remove('hidden');
+        if (pauseOverlay && showOverlay) pauseOverlay.classList.remove('hidden');
     }
 
     function resumeMatch() {
@@ -3145,7 +4026,10 @@
 
             const dot = document.createElement('span');
             dot.className = 'mp-skin-dot';
-            dot.style.background = (SKIN_MAP[pl.skin] || skins[0]).ring;
+            const playerSkin = resolveSkinObject(pl.skin, pl.custom_skin);
+            dot.style.background = playerSkin.style === 'rainbow'
+                ? 'conic-gradient(#f43f5e, #facc15, #22c55e, #22d3ee, #a855f7, #f43f5e)'
+                : playerSkin.ring;
 
             const name = document.createElement('span');
             name.className = 'mp-player-name';
@@ -3255,6 +4139,8 @@
         const elimBatch = mpState.pendingEliminations.splice(0, 10);
 
         const body = {
+            skin: selectedSkin,
+            custom_skin: selectedSkin === 'custom' ? customSkinConfig : null,
             x: p.x,
             y: p.y,
             vx: p.vx,
@@ -3356,6 +4242,7 @@
                         id: rp.id,
                         name: rp.name,
                         skinId: rp.skin,
+                        customSkin: rp.custom_skin,
                         isPlayer: false,
                         isBot: false,
                         isRemote: true,
@@ -3366,7 +4253,8 @@
                 }
                 const wasAlive = hole.alive;
                 hole.name = rp.name;
-                hole.skin = SKIN_MAP[rp.skin] || hole.skin;
+                hole.skin = resolveSkinObject(rp.skin, rp.custom_skin);
+                hole.rimColor = hole.skin.ring;
                 hole.vx = rp.vx;
                 hole.vy = rp.vy;
                 hole.netTargetX = predX;
@@ -3464,6 +4352,7 @@
             const data = await mpPost('/api/multiplayer/rooms/create/', {
                 player_name: playerName,
                 skin: selectedSkin,
+                custom_skin: selectedSkin === 'custom' ? customSkinConfig : null,
                 mode: selectedMode,
                 difficulty: selectedDifficulty,
                 map_id: selectedMap,
@@ -3492,6 +4381,7 @@
             const data = await mpPost(`/api/multiplayer/rooms/${encodeURIComponent(code)}/join/`, {
                 player_name: playerName,
                 skin: selectedSkin,
+                custom_skin: selectedSkin === 'custom' ? customSkinConfig : null,
             });
             if (mpJoinCodeInput) mpJoinCodeInput.value = '';
             renderMpRoomView(data.room);
@@ -3610,6 +4500,111 @@
             else if (state.phase === 'paused') resumeMatch();
         });
     }
+    if (btnHudSkin) btnHudSkin.addEventListener('click', openSkinChangerModal);
+    if (btnHudGraphics) btnHudGraphics.addEventListener('click', openGraphicsModal);
+    if (btnLobbyGraphics) btnLobbyGraphics.addEventListener('click', openGraphicsModal);
+    if (btnPauseGraphics) btnPauseGraphics.addEventListener('click', openGraphicsModal);
+    if (btnCloseGfxModal) btnCloseGfxModal.addEventListener('click', closeGraphicsModal);
+    if (btnGfxDone) btnGfxDone.addEventListener('click', closeGraphicsModal);
+    if (graphicsModalOverlay) {
+        graphicsModalOverlay.addEventListener('click', (e) => {
+            if (e.target === graphicsModalOverlay) closeGraphicsModal();
+        });
+    }
+    if (gfxPresetSelector) {
+        gfxPresetSelector.querySelectorAll('.gfx-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const p = GFX_PRESETS[btn.dataset.preset];
+                if (!p) return;
+                gfxSettings = { ...p };
+                applyGraphicsSettings(true);
+            });
+        });
+    }
+    if (gfxResSelector) {
+        gfxResSelector.querySelectorAll('.gfx-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                gfxSettings.preset = 'custom';
+                gfxSettings.resolutionScale = Number(btn.dataset.res) || 1.5;
+                applyGraphicsSettings(true);
+            });
+        });
+    }
+    if (gfxToggleShadows) {
+        gfxToggleShadows.addEventListener('change', () => {
+            gfxSettings.preset = 'custom';
+            gfxSettings.shadows = gfxToggleShadows.checked;
+            applyGraphicsSettings(true);
+        });
+    }
+    if (gfxToggleBloom) {
+        gfxToggleBloom.addEventListener('change', () => {
+            gfxSettings.preset = 'custom';
+            gfxSettings.bloom = gfxToggleBloom.checked;
+            applyGraphicsSettings(true);
+        });
+    }
+    if (gfxToggleFog) {
+        gfxToggleFog.addEventListener('change', () => {
+            gfxSettings.preset = 'custom';
+            gfxSettings.fog = gfxToggleFog.checked;
+            applyGraphicsSettings(true);
+        });
+    }
+    if (btnOpenSkinChanger) btnOpenSkinChanger.addEventListener('click', openSkinChangerModal);
+    if (btnPauseSkin) btnPauseSkin.addEventListener('click', openSkinChangerModal);
+    if (btnCloseSkinModal) btnCloseSkinModal.addEventListener('click', closeSkinChangerModal);
+    if (btnSkinDone) btnSkinDone.addEventListener('click', closeSkinChangerModal);
+    if (skinModalOverlay) {
+        skinModalOverlay.addEventListener('click', (e) => {
+            if (e.target === skinModalOverlay) closeSkinChangerModal();
+        });
+    }
+    if (btnSkinRandom) {
+        btnSkinRandom.addEventListener('click', () => {
+            const unlockedPresets = PRESET_SKINS.filter((s) => isSkinUnlocked(s.id) && s.id !== selectedSkin);
+            const fallback = PRESET_SKINS.filter((s) => isSkinUnlocked(s.id));
+            const pool = unlockedPresets.length > 0 ? unlockedPresets : fallback;
+            const pick = pool[Math.floor(Math.random() * pool.length)] || PRESET_SKINS[0];
+            previewedSkinId = pick.id;
+            applySelectedSkin(pick.id, { announce: true, syncServer: true });
+        });
+    }
+    if (btnActivateCustom) {
+        btnActivateCustom.addEventListener('click', () => {
+            applySelectedSkin('custom', { announce: true, syncServer: true });
+        });
+    }
+    function handleCustomForgeChange(syncServer = false) {
+        customSkinConfig = {
+            ring: customRingColorInput ? customRingColorInput.value : customSkinConfig.ring,
+            glow: customRingColorInput ? customRingColorInput.value : customSkinConfig.glow,
+            inner: customInnerColorInput ? customInnerColorInput.value : customSkinConfig.inner,
+            pit: customPitColorInput ? customPitColorInput.value : customSkinConfig.pit,
+            style: customSkinConfig.style,
+        };
+        applySelectedSkin('custom', { announce: false, syncServer });
+    }
+    if (customRingColorInput) {
+        customRingColorInput.addEventListener('input', () => handleCustomForgeChange(false));
+        customRingColorInput.addEventListener('change', () => handleCustomForgeChange(true));
+    }
+    if (customInnerColorInput) {
+        customInnerColorInput.addEventListener('input', () => handleCustomForgeChange(false));
+        customInnerColorInput.addEventListener('change', () => handleCustomForgeChange(true));
+    }
+    if (customPitColorInput) {
+        customPitColorInput.addEventListener('input', () => handleCustomForgeChange(false));
+        customPitColorInput.addEventListener('change', () => handleCustomForgeChange(true));
+    }
+    if (customStyleSelector) {
+        customStyleSelector.querySelectorAll('.skin-style-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                customSkinConfig.style = btn.dataset.style || 'swirl';
+                applySelectedSkin('custom', { announce: false, syncServer: true });
+            });
+        });
+    }
     if (btnResume) btnResume.addEventListener('click', resumeMatch);
     if (btnRestartPaused) {
         btnRestartPaused.addEventListener('click', () => {
@@ -3659,14 +4654,27 @@
     });
 
     // Main loop
+    let fpsFrames = 0;
+    let fpsLastUpdate = performance.now();
     function loop(now) {
         const dt = Math.min(0.05, Math.max(0.001, (now - state.lastFrameTime) / 1000));
         state.lastFrameTime = now;
+
+        fpsFrames += 1;
+        if (now - fpsLastUpdate >= 500) {
+            const fps = Math.round((fpsFrames * 1000) / Math.max(1, now - fpsLastUpdate));
+            if (gfxFpsReadout) gfxFpsReadout.textContent = `${fps} FPS`;
+            fpsFrames = 0;
+            fpsLastUpdate = now;
+        }
 
         if (state.phase === 'playing' || state.phase === 'lobby') {
             updateSimulation(dt);
         }
         render();
+        if (skinModalOpen) {
+            renderSkinPreview(now * 0.001);
+        }
         updateHUD();
         requestAnimationFrame(loop);
     }
