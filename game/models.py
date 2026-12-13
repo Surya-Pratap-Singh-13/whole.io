@@ -78,3 +78,22 @@ class MatchResult(models.Model):
             'duration_seconds': self.duration_seconds,
             'created_at': self.created_at.isoformat(),
         }
+
+
+class GoogleAccount(models.Model):
+    """Links an official Google account (by immutable OIDC sub) to a Django User."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='google_account',
+    )
+    google_sub = models.CharField(max_length=255, unique=True, db_index=True)
+    email = models.EmailField(max_length=254, blank=True)
+    full_name = models.CharField(max_length=150, blank=True)
+    avatar_url = models.URLField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self) -> str:
+        return f'{self.email or self.google_sub} -> {self.user.username}'

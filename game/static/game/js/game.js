@@ -51,6 +51,7 @@
     const authOverlay = document.getElementById('auth-overlay');
 
     const accountDot = document.getElementById('account-dot');
+    const accountAvatar = document.getElementById('account-avatar');
     const accountStatusText = document.getElementById('account-status-text');
     const accountSubText = document.getElementById('account-sub-text');
     const accountStats = document.getElementById('account-stats');
@@ -59,6 +60,7 @@
     const userStatWins = document.getElementById('user-stat-wins');
     const accountGuestActions = document.getElementById('account-guest-actions');
     const accountUserActions = document.getElementById('account-user-actions');
+    const btnBarGoogle = document.getElementById('btn-bar-google');
     const btnOpenSignin = document.getElementById('btn-open-signin');
     const btnOpenSignup = document.getElementById('btn-open-signup');
     const btnSignout = document.getElementById('btn-signout');
@@ -66,6 +68,8 @@
     const tabSignin = document.getElementById('tab-signin');
     const tabSignup = document.getElementById('tab-signup');
     const btnCloseAuth = document.getElementById('btn-close-auth');
+    const btnModalGoogle = document.getElementById('btn-modal-google');
+    const btnModalGoogleLabel = document.getElementById('btn-modal-google-label');
     const authForm = document.getElementById('auth-form');
     const authUsername = document.getElementById('auth-username');
     const authEmailGroup = document.getElementById('auth-email-group');
@@ -100,7 +104,31 @@
     const pauseTimeEl = document.getElementById('pause-time');
     const hudDiffBadge = document.getElementById('hud-diff-badge');
     const hudMapBadge = document.getElementById('hud-map-badge');
+    const hudRoomBadge = document.getElementById('hud-room-badge');
     const leaderboardFilterBadge = document.getElementById('leaderboard-filter-badge');
+
+    const playtypeSoloBtn = document.getElementById('playtype-solo');
+    const playtypeMpBtn = document.getElementById('playtype-multiplayer');
+    const multiplayerPanel = document.getElementById('multiplayer-panel');
+    const mpBrowserView = document.getElementById('mp-browser-view');
+    const mpRoomView = document.getElementById('mp-room-view');
+    const mpFillBotsInput = document.getElementById('mp-fill-bots');
+    const btnMpCreate = document.getElementById('btn-mp-create');
+    const mpJoinCodeInput = document.getElementById('mp-join-code');
+    const btnMpJoin = document.getElementById('btn-mp-join');
+    const btnMpRefresh = document.getElementById('btn-mp-refresh');
+    const mpRoomsList = document.getElementById('mp-rooms-list');
+    const mpRoomCodeDisplay = document.getElementById('mp-room-code-display');
+    const btnMpCopy = document.getElementById('btn-mp-copy');
+    const btnMpLeave = document.getElementById('btn-mp-leave');
+    const mpRoomMeta = document.getElementById('mp-room-meta');
+    const mpPlayerList = document.getElementById('mp-player-list');
+    const btnMpStart = document.getElementById('btn-mp-start');
+    const btnMpReady = document.getElementById('btn-mp-ready');
+    const mpWaitHint = document.getElementById('mp-wait-hint');
+    const mpError = document.getElementById('mp-error');
+    const mpStandingsWrap = document.getElementById('mp-standings-wrap');
+    const mpStandingsList = document.getElementById('mp-standings-list');
 
     const hudPlayerName = document.getElementById('hud-player-name');
     const hudScore = document.getElementById('hud-score');
@@ -134,6 +162,25 @@
     // Persisted preferences & auth state
     let authState = initialAuth;
     let authModalMode = 'signin'; // 'signin' | 'signup'
+    let playType = 'solo'; // 'solo' | 'multiplayer'
+    let mpClientId = sessionStorage.getItem('hole_mp_client_id');
+    if (!mpClientId) {
+        mpClientId = (window.crypto && window.crypto.randomUUID)
+            ? window.crypto.randomUUID()
+            : `cid-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+        sessionStorage.setItem('hole_mp_client_id', mpClientId);
+    }
+    const mpState = {
+        active: false,
+        room: null,
+        pollTimer: null,
+        syncTimer: null,
+        syncInFlight: false,
+        lastEventSeq: 0,
+        pendingEatenIds: [],
+        pendingEliminations: [],
+        lastElimToastAt: 0,
+    };
     let selectedMode = 'classic';
     let selectedDifficulty = localStorage.getItem('hole_difficulty') || 'normal';
     if (!DIFFICULTY_MAP[selectedDifficulty]) selectedDifficulty = 'normal';
@@ -610,12 +657,28 @@
     ];
 
     let nextObjId = 1;
+    let activeWorldRng = null;
+
+    function worldRand() {
+        return activeWorldRng ? activeWorldRng() : Math.random();
+    }
+
+    function createSeededRng(seed) {
+        let a = (seed >>> 0) || 1;
+        return function () {
+            a = (a + 0x6D2B79F5) >>> 0;
+            let t = Math.imul(a ^ (a >>> 15), 1 | a);
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+    }
+
     function createWorldObject(type, x, y, extra = {}) {
         const def = OBJECT_DEFS[type] || OBJECT_DEFS.trash;
         const isVehicle = type === 'car' || type === 'bus';
         let variant = extra.variant || (type === 'bus' ? 'bus' : 'sedan');
         if (type === 'car' && !extra.variant) {
-            const roll = Math.random();
+            const roll = worldRand();
             if (roll < 0.14) variant = 'police';
             else if (roll < 0.34) variant = 'sport';
         }
@@ -633,7 +696,7 @@
             mass: def.mass * (extra.scale || 1),
             points: Math.round(def.points * (extra.scale || 1)),
             height: def.height * (extra.scale || 1),
-            angle: extra.angle ?? Math.random() * Math.PI * 2,
+            angle: extra.angle ?? worldRand() * Math.PI * 2,
             color: variant === 'police' ? '#1e293b' : (extra.color || '#cbd5e1'),
             roofColor: extra.roofColor || '#e2e8f0',
             vx: extra.vx || 0,
@@ -641,12 +704,12 @@
             baseVx: extra.vx || 0,
             baseVy: extra.vy || 0,
             moving: Boolean(extra.moving),
-            wheelPhase: isVehicle ? Math.random() * Math.PI * 2 : 0,
-            bouncePhase: Math.random() * Math.PI * 2,
+            wheelPhase: isVehicle ? worldRand() * Math.PI * 2 : 0,
+            bouncePhase: worldRand() * Math.PI * 2,
             steerAngle: 0,
             braking: false,
             panicking: false,
-            exhaustTimer: Math.random() * 0.18,
+            exhaustTimer: worldRand() * 0.18,
             skidTimer: 0,
             fallingTo: null,
             fallProgress: 0,
@@ -878,13 +941,13 @@
         const pool = clusterMap[mapId] || clusterMap.metro;
         const count = mapId === 'medieval' ? 16 : 12;
         for (let i = 0; i < count; i++) {
-            const ang = (i / count) * Math.PI * 2 + Math.random() * 0.35;
-            const dist = 95 + Math.random() * 95;
+            const ang = (i / count) * Math.PI * 2 + worldRand() * 0.35;
+            const dist = 95 + worldRand() * 95;
             const px = Math.max(60, Math.min(WORLD_SIZE - 60, cx + Math.cos(ang) * dist));
             const py = Math.max(60, Math.min(WORLD_SIZE - 60, cy + Math.sin(ang) * dist));
             const pType = pool[i % pool.length];
             state.objects.push(createWorldObject(pType, px, py, {
-                color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)],
+                color: CAR_COLORS[Math.floor(worldRand() * CAR_COLORS.length)],
             }));
         }
     }
@@ -900,9 +963,9 @@
         const scatterAroundSides = (countPerSide, minOff, maxOff, fn) => {
             for (let side = 0; side < 4; side++) {
                 for (let i = 0; i < countPerSide; i++) {
-                    const t = (i + 0.2 + Math.random() * 0.6) / countPerSide;
+                    const t = (i + 0.2 + worldRand() * 0.6) / countPerSide;
                     const along = -420 + t * (WORLD_SIZE + 840);
-                    const off = minOff + Math.random() * (maxOff - minOff);
+                    const off = minOff + worldRand() * (maxOff - minOff);
                     let x = 0, y = 0;
                     if (side === 0) { x = along; y = -off; }
                     else if (side === 1) { x = along; y = WORLD_SIZE + off; }
@@ -919,7 +982,7 @@
                 const isGreat = i % 3 === 1;
                 pushOuter(isGreat ? 'great_pyramid' : 'pyramid', x, y, {
                     angle: 0,
-                    scale: isGreat ? 0.95 + Math.random() * 0.35 : 1.05 + Math.random() * 0.45,
+                    scale: isGreat ? 0.95 + worldRand() * 0.35 : 1.05 + worldRand() * 0.45,
                     color: '#eab308',
                     roofColor: '#fef08a',
                 });
@@ -928,9 +991,9 @@
             scatterAroundSides(9, 130, 760, (x, y, side, i) => {
                 const roll = i % 3;
                 if (roll === 0) {
-                    pushOuter('ruin', x, y, { angle: Math.random() * Math.PI * 2 });
+                    pushOuter('ruin', x, y, { angle: worldRand() * Math.PI * 2 });
                 } else if (roll === 1) {
-                    pushOuter('palm', x, y, { scale: 1.0 + Math.random() * 0.45 });
+                    pushOuter('palm', x, y, { scale: 1.0 + worldRand() * 0.45 });
                 } else {
                     pushOuter('tent', x, y, {
                         color: CAR_COLORS[i % CAR_COLORS.length],
@@ -949,7 +1012,7 @@
                 } else if (i % 4 === 2) {
                     pushOuter('stall', x, y, { color: CAR_COLORS[i % CAR_COLORS.length] });
                 } else {
-                    pushOuter('tree', x, y, { scale: 1.0 + Math.random() * 0.55 });
+                    pushOuter('tree', x, y, { scale: 1.0 + worldRand() * 0.55 });
                 }
             });
         } else if (mapId === 'dockyard') {
@@ -992,26 +1055,26 @@
         if (mapId === 'cyberpunk') {
             if (isPark) {
                 for (let i = 0; i < 4; i++) {
-                    targetList.push(createWorldObject('billboard', bx + 55 + Math.random() * (bw - 110), by + 55 + Math.random() * (bw - 110), {
+                    targetList.push(createWorldObject('billboard', bx + 55 + worldRand() * (bw - 110), by + 55 + worldRand() * (bw - 110), {
                         color: i % 2 === 0 ? '#00f0ff' : '#ff22cc',
                     }));
                 }
                 for (let i = 0; i < (isDecorOnly ? 2 : 4); i++) {
-                    targetList.push(createWorldObject('drone', bx + 40 + Math.random() * (bw - 80), by + 40 + Math.random() * (bw - 80), {
+                    targetList.push(createWorldObject('drone', bx + 40 + worldRand() * (bw - 80), by + 40 + worldRand() * (bw - 80), {
                         color: i % 2 === 0 ? '#00f0ff' : '#a855f7',
                         moving: !isDecorOnly,
-                        vx: isDecorOnly ? 0 : (Math.random() - 0.5) * 65,
-                        vy: isDecorOnly ? 0 : (Math.random() - 0.5) * 65,
+                        vx: isDecorOnly ? 0 : (worldRand() - 0.5) * 65,
+                        vy: isDecorOnly ? 0 : (worldRand() - 0.5) * 65,
                     }));
                 }
             } else if (!isCenterQuad) {
                 const offsets = isOuterRing ? [[0, 0]] : [[-68, -68], [68, 68]];
                 for (const [ox, oy] of offsets) {
-                    const bType = isOuterRing ? 'tower' : (Math.random() < 0.6 ? 'apartment' : 'shop');
+                    const bType = isOuterRing ? 'tower' : (worldRand() < 0.6 ? 'apartment' : 'shop');
                     targetList.push(createWorldObject(bType, cx + ox, cy + oy, {
                         angle: 0,
-                        color: Math.random() < 0.5 ? '#1e293b' : '#312e81',
-                        roofColor: Math.random() < 0.5 ? '#00f0ff' : '#ff22cc',
+                        color: worldRand() < 0.5 ? '#1e293b' : '#312e81',
+                        roofColor: worldRand() < 0.5 ? '#00f0ff' : '#ff22cc',
                     }));
                 }
                 targetList.push(createWorldObject('billboard', cx + 78, cy - 78, { color: '#ff22cc' }));
@@ -1019,16 +1082,16 @@
         } else if (mapId === 'desert') {
             if (isPark) {
                 for (let i = 0; i < 6; i++) {
-                    targetList.push(createWorldObject('palm', bx + 38 + Math.random() * (bw - 76), by + 38 + Math.random() * (bw - 76)));
+                    targetList.push(createWorldObject('palm', bx + 38 + worldRand() * (bw - 76), by + 38 + worldRand() * (bw - 76)));
                 }
                 for (let i = 0; i < 4; i++) {
-                    targetList.push(createWorldObject('tent', bx + 48 + Math.random() * (bw - 96), by + 48 + Math.random() * (bw - 96), {
+                    targetList.push(createWorldObject('tent', bx + 48 + worldRand() * (bw - 96), by + 48 + worldRand() * (bw - 96), {
                         color: CAR_COLORS[i % CAR_COLORS.length],
                         roofColor: '#ffffff',
                     }));
                 }
             } else if (!isCenterQuad) {
-                const roll = Math.random();
+                const roll = worldRand();
                 if (isOuterRing && roll < 0.55) {
                     targetList.push(createWorldObject('pyramid', cx, cy, { angle: 0, color: '#eab308', roofColor: '#fef08a' }));
                 } else if (roll < 0.6) {
@@ -1037,8 +1100,8 @@
                     }
                 } else {
                     for (const [ox, oy] of [[-70, -70], [70, -70], [-70, 70], [70, 70]]) {
-                        targetList.push(createWorldObject(Math.random() < 0.5 ? 'tent' : 'palm', cx + ox, cy + oy, {
-                            color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)],
+                        targetList.push(createWorldObject(worldRand() < 0.5 ? 'tent' : 'palm', cx + ox, cy + oy, {
+                            color: CAR_COLORS[Math.floor(worldRand() * CAR_COLORS.length)],
                             roofColor: '#fef08a',
                         }));
                     }
@@ -1047,21 +1110,21 @@
         } else if (mapId === 'medieval') {
             if (isPark) {
                 for (let i = 0; i < 7; i++) {
-                    targetList.push(createWorldObject('tree', bx + 38 + Math.random() * (bw - 76), by + 38 + Math.random() * (bw - 76)));
+                    targetList.push(createWorldObject('tree', bx + 38 + worldRand() * (bw - 76), by + 38 + worldRand() * (bw - 76)));
                 }
                 for (let i = 0; i < 6; i++) {
-                    targetList.push(createWorldObject('stall', bx + 42 + Math.random() * (bw - 84), by + 42 + Math.random() * (bw - 84), {
+                    targetList.push(createWorldObject('stall', bx + 42 + worldRand() * (bw - 84), by + 42 + worldRand() * (bw - 84), {
                         color: CAR_COLORS[i % CAR_COLORS.length],
                     }));
                 }
             } else if (!isCenterQuad) {
-                const roll = Math.random();
+                const roll = worldRand();
                 if (isOuterRing && roll < 0.45) {
                     targetList.push(createWorldObject('watchtower', cx, cy, { angle: 0, color: '#94a3b8', roofColor: '#ef4444' }));
                 } else {
                     for (const [ox, oy] of [[-72, -72], [72, -72], [-72, 72], [72, 72]]) {
-                        const bType = Math.random() < 0.45 ? 'house' : 'stall';
-                        const pal = BUILDING_PALETTES[Math.floor(Math.random() * BUILDING_PALETTES.length)];
+                        const bType = worldRand() < 0.45 ? 'house' : 'stall';
+                        const pal = BUILDING_PALETTES[Math.floor(worldRand() * BUILDING_PALETTES.length)];
                         targetList.push(createWorldObject(bType, cx + ox, cy + oy, {
                             angle: 0,
                             color: pal.wall,
@@ -1070,7 +1133,7 @@
                     }
                 }
                 for (let b = 0; b < (isDecorOnly ? 3 : 5); b++) {
-                    targetList.push(createWorldObject(b % 2 === 0 ? 'barrel' : 'cart', bx + 26 + Math.random() * (bw - 52), by + 26 + Math.random() * (bw - 52), {
+                    targetList.push(createWorldObject(b % 2 === 0 ? 'barrel' : 'cart', bx + 26 + worldRand() * (bw - 52), by + 26 + worldRand() * (bw - 52), {
                         color: '#b45309',
                     }));
                 }
@@ -1079,15 +1142,15 @@
             if (isPark) {
                 targetList.push(createWorldObject('cargo_ship', cx, cy, { angle: 0 }));
             } else if (!isCenterQuad) {
-                const roll = Math.random();
+                const roll = worldRand();
                 if (isOuterRing && roll < 0.42) {
                     targetList.push(createWorldObject('crane', cx, cy, { angle: 0, color: '#f59e0b', roofColor: '#ef4444' }));
                 } else if (roll < 0.38) {
                     targetList.push(createWorldObject('warehouse', cx, cy, { angle: 0, color: '#475569', roofColor: '#94a3b8' }));
                 } else {
                     for (const rowY of [-62, 62]) {
-                        const colBot = CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
-                        const colTop = CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
+                        const colBot = CAR_COLORS[Math.floor(worldRand() * CAR_COLORS.length)];
+                        const colTop = CAR_COLORS[Math.floor(worldRand() * CAR_COLORS.length)];
                         const bottom = createWorldObject('container', cx, cy + rowY, { angle: 0, color: colBot, zBase: 2.0 });
                         const top = createWorldObject('container', cx, cy + rowY, {
                             angle: 0,
@@ -1103,35 +1166,35 @@
             // Classic Metro
             if (isPark) {
                 for (let i = 0; i < 6; i++) {
-                    targetList.push(createWorldObject('tree', bx + 38 + Math.random() * (bw - 76), by + 38 + Math.random() * (bw - 76), {
-                        scale: 0.9 + Math.random() * 0.3,
+                    targetList.push(createWorldObject('tree', bx + 38 + worldRand() * (bw - 76), by + 38 + worldRand() * (bw - 76), {
+                        scale: 0.9 + worldRand() * 0.3,
                         color: '#15803d',
                     }));
                 }
                 for (let i = 0; i < 5; i++) {
-                    targetList.push(createWorldObject('bush', bx + 26 + Math.random() * (bw - 52), by + 26 + Math.random() * (bw - 52), {
+                    targetList.push(createWorldObject('bush', bx + 26 + worldRand() * (bw - 52), by + 26 + worldRand() * (bw - 52), {
                         color: '#22c55e',
                     }));
                 }
                 for (let i = 0; i < 3; i++) {
-                    targetList.push(createWorldObject('bench', bx + 40 + Math.random() * (bw - 80), by + 40 + Math.random() * (bw - 80), {
+                    targetList.push(createWorldObject('bench', bx + 40 + worldRand() * (bw - 80), by + 40 + worldRand() * (bw - 80), {
                         color: '#b45309',
                     }));
                 }
             } else if (!isCenterQuad) {
-                const roll = Math.random();
+                const roll = worldRand();
                 if (isOuterRing && roll < 0.45) {
-                    const pal = BUILDING_PALETTES[Math.floor(Math.random() * BUILDING_PALETTES.length)];
+                    const pal = BUILDING_PALETTES[Math.floor(worldRand() * BUILDING_PALETTES.length)];
                     targetList.push(createWorldObject('tower', cx, cy, { angle: 0, color: pal.wall, roofColor: pal.roof }));
                 } else if (roll < 0.55) {
                     for (const [ox, oy] of [[-68, -68], [68, 68]]) {
-                        const pal = BUILDING_PALETTES[Math.floor(Math.random() * BUILDING_PALETTES.length)];
+                        const pal = BUILDING_PALETTES[Math.floor(worldRand() * BUILDING_PALETTES.length)];
                         targetList.push(createWorldObject('apartment', cx + ox, cy + oy, { angle: 0, color: pal.wall, roofColor: pal.roof }));
                     }
                 } else {
                     for (const [ox, oy] of [[-75, -75], [75, -75], [-75, 75], [75, 75]]) {
-                        const pal = BUILDING_PALETTES[Math.floor(Math.random() * BUILDING_PALETTES.length)];
-                        const bType = Math.random() < 0.55 ? 'house' : 'shop';
+                        const pal = BUILDING_PALETTES[Math.floor(worldRand() * BUILDING_PALETTES.length)];
+                        const bType = worldRand() < 0.55 ? 'house' : 'shop';
                         targetList.push(createWorldObject(bType, cx + ox, cy + oy, { angle: 0, color: pal.wall, roofColor: pal.roof }));
                     }
                 }
@@ -1150,9 +1213,9 @@
         const propLimit = isDecorOnly ? 3 : props.length;
         for (let pi = 0; pi < propLimit; pi++) {
             const pType = props[pi];
-            const edge = Math.floor(Math.random() * 4);
-            let px = bx + 10 + Math.random() * (bw - 20);
-            let py = by + 10 + Math.random() * (bw - 20);
+            const edge = Math.floor(worldRand() * 4);
+            let px = bx + 10 + worldRand() * (bw - 20);
+            let py = by + 10 + worldRand() * (bw - 20);
             if (edge === 0) py = by + 10;
             else if (edge === 1) py = by + bw - 10;
             else if (edge === 2) px = bx + 10;
@@ -1160,15 +1223,17 @@
 
             const isPerson = pType === 'person';
             targetList.push(createWorldObject(pType, px, py, {
-                color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)],
+                color: CAR_COLORS[Math.floor(worldRand() * CAR_COLORS.length)],
                 moving: !isDecorOnly && isPerson,
-                vx: (!isDecorOnly && isPerson) ? (Math.random() - 0.5) * 28 : 0,
-                vy: (!isDecorOnly && isPerson) ? (Math.random() - 0.5) * 28 : 0,
+                vx: (!isDecorOnly && isPerson) ? (worldRand() - 0.5) * 28 : 0,
+                vy: (!isDecorOnly && isPerson) ? (worldRand() - 0.5) * 28 : 0,
             }));
         }
     }
 
-    function populateCityObjects() {
+    function populateCityObjects(seed = null) {
+        nextObjId = 1;
+        activeWorldRng = seed ? createSeededRng(seed) : null;
         state.objects = [];
         state.outerObjects = [];
         state.falling = [];
@@ -1218,18 +1283,18 @@
         for (let i = 1; i < blockCount; i++) {
             const roadCenter = i * BLOCK_SIZE;
             for (let k = 0; k < 5; k++) {
-                const dir = Math.random() < 0.5 ? 1 : -1;
+                const dir = worldRand() < 0.5 ? 1 : -1;
                 const laneOffset = dir * 20;
-                const horizontal = Math.random() < 0.5;
-                let vType = Math.random() < 0.22 ? 'bus' : 'car';
-                if (mapId === 'desert') vType = Math.random() < 0.45 ? 'cart' : 'car';
+                const horizontal = worldRand() < 0.5;
+                let vType = worldRand() < 0.22 ? 'bus' : 'car';
+                if (mapId === 'desert') vType = worldRand() < 0.45 ? 'cart' : 'car';
                 else if (mapId === 'medieval') vType = 'cart';
-                else if (mapId === 'dockyard') vType = Math.random() < 0.55 ? 'forklift' : 'car';
+                else if (mapId === 'dockyard') vType = worldRand() < 0.55 ? 'forklift' : 'car';
 
                 const speed = (vType === 'bus' ? 65 : vType === 'cart' ? 52 : 95) * dir;
-                const color = vType === 'bus' || vType === 'forklift' ? '#f59e0b' : CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
+                const color = vType === 'bus' || vType === 'forklift' ? '#f59e0b' : CAR_COLORS[Math.floor(worldRand() * CAR_COLORS.length)];
                 if (horizontal) {
-                    state.objects.push(createWorldObject(vType, Math.random() * WORLD_SIZE, roadCenter + laneOffset, {
+                    state.objects.push(createWorldObject(vType, worldRand() * WORLD_SIZE, roadCenter + laneOffset, {
                         angle: dir > 0 ? 0 : Math.PI,
                         vx: speed,
                         vy: 0,
@@ -1237,7 +1302,7 @@
                         color,
                     }));
                 } else {
-                    state.objects.push(createWorldObject(vType, roadCenter + laneOffset, Math.random() * WORLD_SIZE, {
+                    state.objects.push(createWorldObject(vType, roadCenter + laneOffset, worldRand() * WORLD_SIZE, {
                         angle: dir > 0 ? Math.PI / 2 : -Math.PI / 2,
                         vx: 0,
                         vy: speed,
@@ -1247,6 +1312,8 @@
                 }
             }
         }
+        activeWorldRng = null;
+        nextObjId = Math.max(nextObjId, 1000000);
     }
 
     function spawnAmbientProp() {
@@ -1275,15 +1342,19 @@
         }));
     }
 
-    function createHole({ id, name, skinId, isPlayer, x, y }) {
+    function createHole({ id, name, skinId, isPlayer, isBot = false, isRemote = false, x, y }) {
         const skin = SKIN_MAP[skinId] || skins[0];
         return {
             id,
             name,
             skin,
             isPlayer,
+            isBot,
+            isRemote,
             x,
             y,
+            netTargetX: x,
+            netTargetY: y,
             vx: 0,
             vy: 0,
             mass: 0,
@@ -1322,6 +1393,11 @@
     }
 
     function startMatch() {
+        stopMultiplayerSync();
+        mpState.active = false;
+        if (hudRoomBadge) hudRoomBadge.classList.add('hidden');
+        if (mpStandingsWrap) mpStandingsWrap.classList.add('hidden');
+
         const ac = ensureAudio();
         if (window.HoleSoundtrack) {
             window.HoleSoundtrack.start(ac, selectedTrack, isMuted);
@@ -1372,6 +1448,7 @@
                 name: botName,
                 skinId: skinObj.id,
                 isPlayer: false,
+                isBot: true,
                 x: pos.x,
                 y: pos.y,
             });
@@ -1412,7 +1489,10 @@
         hudEl.classList.remove('hidden');
         hudTimer.classList.remove('urgent');
         hudToast.classList.add('hidden');
-        if (btnPause) btnPause.textContent = '⏸ Pause';
+        if (btnPause) {
+            btnPause.classList.remove('hidden');
+            btnPause.textContent = '⏸ Pause';
+        }
         if (hudDiffBadge) {
             hudDiffBadge.textContent = diffCfg.name;
             hudDiffBadge.className = `diff-badge diff-${diffCfg.id}`;
@@ -1422,6 +1502,174 @@
         }
         updateMuteButton();
         btnEndMatch.textContent = state.mode === 'endless' ? '⏹ Finish' : '⏹ Quit';
+    }
+
+    function startMultiplayerMatch(room) {
+        stopRoomPolling();
+        stopMultiplayerSync();
+
+        mpState.active = true;
+        mpState.room = room;
+        mpState.lastEventSeq = room.event_seq || 0;
+        mpState.pendingEatenIds = [];
+        mpState.pendingEliminations = [];
+        mpState.syncInFlight = false;
+        mpState.lastElimToastAt = 0;
+
+        const ac = ensureAudio();
+        if (window.HoleSoundtrack) {
+            window.HoleSoundtrack.start(ac, selectedTrack, isMuted);
+        }
+
+        const diffCfg = DIFFICULTY_MAP[room.difficulty] || DIFFICULTY_MAP.normal;
+        const mapCfg = ARENA_MAP[room.map_id] || arenaMaps[0];
+        state.mode = room.mode;
+        state.difficulty = room.difficulty;
+        state.difficultyConfig = diffCfg;
+        state.mapId = mapCfg.id;
+        state.mapConfig = mapCfg;
+        state.comboCount = 0;
+        state.comboTimer = 0;
+        state.timeRemaining = room.time_remaining ?? (MODE_DURATIONS_SAFE(room.mode));
+        state.elapsed = room.elapsed || 0;
+        state.lastSecondChime = -1;
+        state.particles = [];
+        state.skidMarks = [];
+        state.shockwaves = [];
+        state.popups = [];
+        state.holes = [];
+
+        buildCityGround();
+        populateCityObjects(room.seed);
+
+        const totalPlayers = Math.max(2, room.players.length);
+        const me = room.players.find((p) => p.id === mpClientId) || room.players[0];
+
+        // Deterministic early clusters around the multiplayer spawn ring
+        const ringRng = createSeededRng((room.seed || 1) + 7);
+        for (let idx = 0; idx < room.players.length; idx++) {
+            const rp = room.players[idx];
+            const ang = ((rp.spawn_index ?? idx) * Math.PI * 2) / totalPlayers;
+            const sx = WORLD_SIZE * 0.5 + Math.cos(ang) * 440;
+            const sy = WORLD_SIZE * 0.5 + Math.sin(ang) * 440;
+            if (rp.id === me.id) {
+                state.player = createHole({
+                    id: rp.id,
+                    name: rp.name,
+                    skinId: rp.skin,
+                    isPlayer: true,
+                    isBot: false,
+                    isRemote: false,
+                    x: sx,
+                    y: sy,
+                });
+                state.holes.push(state.player);
+            } else {
+                const remote = createHole({
+                    id: rp.id,
+                    name: rp.name,
+                    skinId: rp.skin,
+                    isPlayer: false,
+                    isBot: false,
+                    isRemote: true,
+                    x: rp.score > 0 ? rp.x : sx,
+                    y: rp.score > 0 ? rp.y : sy,
+                });
+                state.holes.push(remote);
+            }
+            // Spawn shared small props around each spawn ring slot
+            for (let c = 0; c < 8; c++) {
+                const cAng = (c / 8) * Math.PI * 2 + ringRng() * 0.2;
+                const cDist = 90 + ringRng() * 85;
+                state.objects.push(createWorldObject(c % 2 === 0 ? 'cone' : 'hydrant', sx + Math.cos(cAng) * cDist, sy + Math.sin(cAng) * cDist, {
+                    color: CAR_COLORS[c % CAR_COLORS.length],
+                }));
+            }
+        }
+
+        if (room.fill_bots) {
+            const isHost = room.host_id === mpClientId;
+            if (isHost) {
+                const botCount = Math.min(6, diffCfg.botCount);
+                for (let idx = 0; idx < botCount; idx++) {
+                    const botName = BOT_NAMES[idx % BOT_NAMES.length];
+                    const pos = findSafeSpawn(260);
+                    const skinObj = skins[(idx + 1) % skins.length];
+                    const bot = createHole({
+                        id: `bot-${idx}`,
+                        name: botName,
+                        skinId: skinObj.id,
+                        isPlayer: false,
+                        isBot: true,
+                        isRemote: false,
+                        x: pos.x,
+                        y: pos.y,
+                    });
+                    state.holes.push(bot);
+                }
+            } else if (Array.isArray(room.bots)) {
+                for (const b of room.bots) {
+                    const remoteBot = createHole({
+                        id: b.id,
+                        name: b.name,
+                        skinId: b.skin,
+                        isPlayer: false,
+                        isBot: true,
+                        isRemote: true,
+                        x: b.x,
+                        y: b.y,
+                    });
+                    state.holes.push(remoteBot);
+                }
+            }
+        }
+
+        state.camera.x = state.player.x;
+        state.camera.y = state.player.y;
+        state.camera.zoom = 1.15;
+        state.camera.fov = TIERS[0].fov;
+        state.camera.shakeIntensity = 0;
+        state.camera.shakeX = 0;
+        state.camera.shakeY = 0;
+        state.camera.yaw = 0;
+        state.camera.pitch = 0.90;
+        state.camera.zoomOffset = 1.0;
+
+        state.input.touchActive = false;
+        state.input.mouseActive = false;
+        state.input.orbitDragging = false;
+        state.input.pinchDist = 0;
+        state.input.keys.clear();
+
+        state.phase = 'playing';
+        lobbyOverlay.classList.add('hidden');
+        if (pauseOverlay) pauseOverlay.classList.add('hidden');
+        gameoverOverlay.classList.add('hidden');
+        if (mpStandingsWrap) mpStandingsWrap.classList.add('hidden');
+        hudEl.classList.remove('hidden');
+        hudTimer.classList.remove('urgent');
+        hudToast.classList.add('hidden');
+        if (btnPause) btnPause.classList.add('hidden');
+        if (hudRoomBadge) {
+            hudRoomBadge.textContent = `🌐 ${room.code} • ${room.players.length}P`;
+            hudRoomBadge.classList.remove('hidden');
+        }
+        if (hudDiffBadge) {
+            hudDiffBadge.textContent = diffCfg.name;
+            hudDiffBadge.className = `diff-badge diff-${diffCfg.id}`;
+        }
+        if (hudMapBadge) {
+            hudMapBadge.textContent = `${mapCfg.icon} ${mapCfg.short}`;
+        }
+        updateMuteButton();
+        btnEndMatch.textContent = '⏹ Leave';
+        showToast(`Multiplayer Match Started! Room ${room.code}`, 2400);
+
+        startMultiplayerSync();
+    }
+
+    function MODE_DURATIONS_SAFE(mode) {
+        return MODE_DURATION[mode] || 0;
     }
 
     function setupAttractBackground() {
@@ -1734,8 +1982,10 @@
                 }
                 if (state.timeRemaining <= 0) {
                     state.timeRemaining = 0;
-                    endMatch('Time\'s Up!');
-                    return;
+                    if (!mpState.active) {
+                        endMatch('Time\'s Up!');
+                        return;
+                    }
                 }
             }
         }
@@ -1893,6 +2143,16 @@
             if (state.comboTimer <= 0) state.comboCount = 0;
         }
         for (const hole of state.holes) {
+            if (hole.isRemote) {
+                const lerp = Math.min(1, dt * 14);
+                hole.x = Math.max(hole.radius, Math.min(WORLD_SIZE - hole.radius, hole.x + (hole.netTargetX - hole.x) * lerp + hole.vx * dt * 0.25));
+                hole.y = Math.max(hole.radius, Math.min(WORLD_SIZE - hole.radius, hole.y + (hole.netTargetY - hole.y) * lerp + hole.vy * dt * 0.25));
+                hole.radius += (hole.targetRadius - hole.radius) * Math.min(1, dt * 10);
+                if (hole.radius > hole.maxRadius) hole.maxRadius = hole.radius;
+                syncHoleTier(hole, false);
+                continue;
+            }
+
             if (!hole.alive) {
                 hole.respawnTimer -= dt;
                 if (hole.respawnTimer <= 0) {
@@ -1930,7 +2190,7 @@
         const eatenIds = new Set();
         const chainTriggers = [];
         for (const hole of state.holes) {
-            if (!hole.alive) continue;
+            if (!hole.alive || hole.isRemote) continue;
             const reach = hole.radius * 0.94;
             const near = state.grid.queryRect(hole.x - reach, hole.y - reach, hole.x + reach, hole.y + reach);
             for (const obj of near) {
@@ -1939,6 +2199,9 @@
                 const d = Math.hypot(obj.x - hole.x, obj.y - hole.y);
                 if (d < reach + obj.r * 0.15) {
                     eatenIds.add(obj.id);
+                    if (mpState.active && obj.id < 1000000) {
+                        mpState.pendingEatenIds.push(obj.id);
+                    }
                     obj.fallingTo = hole;
                     obj.fallProgress = 0;
                     obj.fallSpin = (Math.random() < 0.5 ? 1 : -1) * (3.8 + Math.random() * 4.2);
@@ -2014,6 +2277,9 @@
                 const hole = triggerMap.get(obj.stackedOnId);
                 if (!hole) continue;
                 eatenIds.add(obj.id);
+                if (mpState.active && obj.id < 1000000) {
+                    mpState.pendingEatenIds.push(obj.id);
+                }
                 obj.fallingTo = hole;
                 obj.fallProgress = 0;
                 obj.fallSpin = 6.5;
@@ -2066,6 +2332,9 @@
                 }
 
                 if (predator && prey) {
+                    if (mpState.active && predator.isRemote && prey.isRemote) {
+                        continue;
+                    }
                     const bonusMass = Math.max(45, prey.mass * 0.45);
                     const rawBonus = 250 + Math.round(prey.radius * 6);
                     predator.holesEaten += 1;
@@ -2073,6 +2342,10 @@
 
                     prey.alive = false;
                     prey.respawnTimer = prey.isPlayer ? 2.2 : diffCfg.botRespawnSec;
+
+                    if (mpState.active && predator.isPlayer && !prey.isBot) {
+                        mpState.pendingEliminations.push({ target_id: prey.id });
+                    }
 
                     if (state.phase === 'playing') {
                         if (predator.isPlayer) {
@@ -2355,7 +2628,8 @@
 
             const nameSpan = document.createElement('span');
             nameSpan.className = 'live-name';
-            nameSpan.textContent = hole.isTitan ? `👑 ${hole.name}` : hole.name;
+            const prefix = hole.isTitan ? '👑 ' : (mpState.active && !hole.isBot ? '👤 ' : '');
+            nameSpan.textContent = `${prefix}${hole.name}`;
 
             left.append(rankSpan, dot, nameSpan);
 
@@ -2406,6 +2680,9 @@
 
     async function endMatch(reasonTitle, skipEndSound = false) {
         if (state.phase !== 'playing' && state.phase !== 'paused') return;
+        const wasMultiplayer = mpState.active;
+        stopMultiplayerSync();
+        mpState.active = false;
         state.phase = 'gameover';
         if (pauseOverlay) pauseOverlay.classList.add('hidden');
         if (btnPause) btnPause.textContent = '⏸ Pause';
@@ -2421,6 +2698,30 @@
         hudEl.classList.add('hidden');
         gameoverOverlay.classList.remove('hidden');
 
+        if (wasMultiplayer && mpStandingsWrap && mpStandingsList) {
+            mpStandingsList.innerHTML = '';
+            const humansRanked = ranked.filter((h) => !h.isBot);
+            humansRanked.forEach((hole, idx) => {
+                const li = document.createElement('li');
+                li.className = `mp-standings-item ${hole.isPlayer ? 'is-me' : ''}`;
+                const left = document.createElement('span');
+                left.textContent = `${idx + 1}. ${hole.name}${hole.isPlayer ? ' (You)' : ''}`;
+                const right = document.createElement('span');
+                right.textContent = `${hole.score.toLocaleString()} pts`;
+                li.append(left, right);
+                mpStandingsList.appendChild(li);
+            });
+            mpStandingsWrap.classList.remove('hidden');
+            btnPlayAgain.textContent = mpState.room && mpState.room.host_id === mpClientId
+                ? 'REMATCH IN ROOM'
+                : 'RETURN TO ROOM';
+            btnBackLobby.textContent = 'LEAVE ROOM';
+        } else {
+            if (mpStandingsWrap) mpStandingsWrap.classList.add('hidden');
+            btnPlayAgain.textContent = 'PLAY AGAIN';
+            btnBackLobby.textContent = 'LOBBY';
+        }
+
         gameoverBadge.textContent = playerRank === 1 ? '#1 VICTORY' : `#${playerRank} FINISH`;
         gameoverTitle.textContent = reasonTitle;
         gameoverSubtitle.textContent = playerRank === 1
@@ -2431,6 +2732,17 @@
         resObjects.textContent = p.objectsEaten.toLocaleString();
         resRivals.textContent = p.holesEaten.toLocaleString();
         resSize.textContent = `${(p.maxRadius / BASE_RADIUS).toFixed(1)}m`;
+
+        if (wasMultiplayer && mpState.room) {
+            fetch(`/api/multiplayer/rooms/${encodeURIComponent(mpState.room.code)}/finish/`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': getCookie('csrftoken'),
+                },
+                body: JSON.stringify({ client_id: mpClientId }),
+            }).catch(() => {});
+        }
 
         saveStatus.textContent = 'Saving score to Django leaderboard...';
         try {
@@ -2472,12 +2784,31 @@
     }
 
     // Auth UI helpers & handlers
+    const AUTH_ERROR_MESSAGES = {
+        google_not_configured: 'Google Sign-In is not configured yet. Set GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET on the server.',
+        google_cancelled: 'Google sign-in was cancelled.',
+        google_state_invalid: 'Google sign-in session expired. Please try again.',
+        google_unverified_email: 'Your Google account email must be verified to sign in.',
+        google_failed: 'Could not complete Google sign-in. Please try again.',
+    };
+
     function applyAuthState(auth) {
         authState = auth || { authenticated: false, username: null, stats: null };
         if (authState.authenticated && authState.username) {
             accountDot.classList.add('online');
+            if (authState.avatar_url) {
+                accountAvatar.src = authState.avatar_url;
+                accountAvatar.classList.remove('hidden');
+                accountDot.classList.add('hidden');
+            } else {
+                accountAvatar.removeAttribute('src');
+                accountAvatar.classList.add('hidden');
+                accountDot.classList.remove('hidden');
+            }
             accountStatusText.textContent = `Signed in as ${authState.username}`;
-            accountSubText.textContent = 'Scores & career stats saved to your account';
+            accountSubText.textContent = authState.auth_provider === 'google'
+                ? 'Signed in with Google • Scores & career stats saved'
+                : 'Scores & career stats saved to your account';
             accountGuestActions.classList.add('hidden');
             accountUserActions.classList.remove('hidden');
             accountStats.classList.remove('hidden');
@@ -2489,6 +2820,9 @@
             playerNameInput.readOnly = true;
             playerNameInput.title = 'Signed-in username is used on the leaderboard';
         } else {
+            accountAvatar.removeAttribute('src');
+            accountAvatar.classList.add('hidden');
+            accountDot.classList.remove('hidden');
             accountDot.classList.remove('online');
             accountStatusText.textContent = 'Playing as Guest';
             accountSubText.textContent = 'Sign in to track your career stats & wins';
@@ -2511,8 +2845,25 @@
         authConfirmGroup.classList.toggle('hidden', !isSignup);
         authPassword.setAttribute('autocomplete', isSignup ? 'new-password' : 'current-password');
         btnAuthSubmit.textContent = isSignup ? 'CREATE ACCOUNT' : 'SIGN IN';
+        btnModalGoogleLabel.textContent = isSignup ? 'Sign up with Google' : 'Sign in with Google';
         authError.classList.add('hidden');
         authError.textContent = '';
+    }
+
+    function showAuthError(message) {
+        authError.textContent = message;
+        authError.classList.remove('hidden');
+    }
+
+    function startGoogleAuth() {
+        if (!authState.google_oauth_enabled) {
+            if (authOverlay.classList.contains('hidden')) {
+                openAuthModal('signin');
+            }
+            showAuthError(AUTH_ERROR_MESSAGES.google_not_configured);
+            return;
+        }
+        window.location.assign('/auth/google/login/');
     }
 
     function openAuthModal(mode) {
@@ -2528,11 +2879,24 @@
         authError.classList.add('hidden');
     }
 
+    btnBarGoogle.addEventListener('click', startGoogleAuth);
+    btnModalGoogle.addEventListener('click', startGoogleAuth);
     btnOpenSignin.addEventListener('click', () => openAuthModal('signin'));
     btnOpenSignup.addEventListener('click', () => openAuthModal('signup'));
     btnCloseAuth.addEventListener('click', closeAuthModal);
     tabSignin.addEventListener('click', () => setAuthModalMode('signin'));
     tabSignup.addEventListener('click', () => setAuthModalMode('signup'));
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const initialAuthError = urlParams.get('auth_error');
+    if (initialAuthError) {
+        openAuthModal('signin');
+        showAuthError(AUTH_ERROR_MESSAGES[initialAuthError] || AUTH_ERROR_MESSAGES.google_failed);
+        urlParams.delete('auth_error');
+        const cleanedSearch = urlParams.toString();
+        const cleanedUrl = window.location.pathname + (cleanedSearch ? `?${cleanedSearch}` : '') + window.location.hash;
+        window.history.replaceState({}, '', cleanedUrl);
+    }
 
     authOverlay.addEventListener('click', (e) => {
         if (e.target === authOverlay) closeAuthModal();
@@ -2627,18 +2991,570 @@
         }
     }
 
+    // Multiplayer lobby & live room sync
+    function showMpError(msg) {
+        if (!mpError) return;
+        if (!msg) {
+            mpError.classList.add('hidden');
+            mpError.textContent = '';
+            return;
+        }
+        mpError.textContent = msg;
+        mpError.classList.remove('hidden');
+    }
+
+    function setPlayType(nextType) {
+        playType = nextType === 'multiplayer' ? 'multiplayer' : 'solo';
+        const isMp = playType === 'multiplayer';
+        if (playtypeSoloBtn) playtypeSoloBtn.classList.toggle('active', !isMp);
+        if (playtypeMpBtn) playtypeMpBtn.classList.toggle('active', isMp);
+        if (multiplayerPanel) multiplayerPanel.classList.toggle('hidden', !isMp);
+        if (btnPlay) btnPlay.classList.toggle('hidden', isMp);
+        showMpError('');
+
+        if (isMp) {
+            if (mpState.room) {
+                renderMpRoomView(mpState.room);
+                startRoomPolling();
+            } else {
+                fetchOpenRooms();
+                startRoomPolling();
+            }
+        } else {
+            stopRoomPolling();
+        }
+    }
+
+    async function mpPost(url, body = {}) {
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': getCookie('csrftoken'),
+            },
+            body: JSON.stringify({ client_id: mpClientId, ...body }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            throw new Error(data.error || 'Multiplayer request failed.');
+        }
+        return data;
+    }
+
+    function renderOpenRooms(rooms) {
+        if (!mpRoomsList) return;
+        mpRoomsList.innerHTML = '';
+        if (!rooms || rooms.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'mp-empty';
+            empty.textContent = 'No open rooms yet. Create one to invite friends!';
+            mpRoomsList.appendChild(empty);
+            return;
+        }
+        rooms.forEach((rm) => {
+            const row = document.createElement('div');
+            row.className = 'mp-room-item';
+
+            const info = document.createElement('div');
+            info.className = 'mp-room-item-info';
+
+            const title = document.createElement('div');
+            title.className = 'mp-room-item-title';
+            title.textContent = `${rm.code} • ${rm.host_name}`;
+
+            const sub = document.createElement('div');
+            sub.className = 'mp-room-item-sub';
+            const mapName = ARENA_MAP[rm.map_id]?.short || rm.map_id;
+            sub.textContent = `${rm.mode.toUpperCase()} • ${mapName} • ${rm.player_count}/${rm.max_players} players`;
+
+            info.append(title, sub);
+
+            const joinBtn = document.createElement('button');
+            joinBtn.type = 'button';
+            joinBtn.className = 'auth-btn primary';
+            joinBtn.textContent = 'Join';
+            joinBtn.addEventListener('click', () => joinMpRoom(rm.code));
+
+            row.append(info, joinBtn);
+            mpRoomsList.appendChild(row);
+        });
+    }
+
+    async function fetchOpenRooms() {
+        try {
+            const res = await fetch('/api/multiplayer/rooms/');
+            if (!res.ok) return;
+            const data = await res.json();
+            renderOpenRooms(data.rooms || []);
+        } catch (err) {
+            // Ignore transient polling errors
+        }
+    }
+
+    function renderMpRoomView(room) {
+        mpState.room = room;
+        if (!mpBrowserView || !mpRoomView) return;
+        mpBrowserView.classList.add('hidden');
+        mpRoomView.classList.remove('hidden');
+
+        mpRoomCodeDisplay.textContent = room.code;
+        const mapCfg = ARENA_MAP[room.map_id] || arenaMaps[0];
+        const diffName = DIFFICULTY_MAP[room.difficulty]?.name || room.difficulty;
+        mpRoomMeta.innerHTML = '';
+        [
+            `${mapCfg.icon} ${mapCfg.short}`,
+            room.mode.toUpperCase(),
+            diffName,
+            room.fill_bots ? 'AI Bots: ON' : 'PvP Only',
+            `${room.players.length}/${room.max_players} Players`,
+        ].forEach((label) => {
+            const pill = document.createElement('span');
+            pill.className = 'mp-meta-pill';
+            pill.textContent = label;
+            mpRoomMeta.appendChild(pill);
+        });
+
+        mpPlayerList.innerHTML = '';
+        const isHost = room.host_id === mpClientId;
+        const me = room.players.find((p) => p.id === mpClientId);
+
+        room.players.forEach((pl) => {
+            const li = document.createElement('li');
+            li.className = 'mp-player-row';
+
+            const left = document.createElement('div');
+            left.className = 'mp-player-left';
+
+            const dot = document.createElement('span');
+            dot.className = 'mp-skin-dot';
+            dot.style.background = (SKIN_MAP[pl.skin] || skins[0]).ring;
+
+            const name = document.createElement('span');
+            name.className = 'mp-player-name';
+            name.textContent = pl.id === mpClientId ? `${pl.name} (You)` : pl.name;
+
+            left.append(dot, name);
+
+            const badge = document.createElement('span');
+            if (pl.is_host) {
+                badge.className = 'mp-badge host';
+                badge.textContent = 'HOST';
+            } else if (pl.ready) {
+                badge.className = 'mp-badge ready';
+                badge.textContent = 'READY';
+            } else {
+                badge.className = 'mp-badge waiting';
+                badge.textContent = 'WAITING';
+            }
+
+            li.append(left, badge);
+            mpPlayerList.appendChild(li);
+        });
+
+        if (isHost) {
+            btnMpStart.classList.remove('hidden');
+            btnMpReady.classList.add('hidden');
+            mpWaitHint.classList.add('hidden');
+        } else {
+            btnMpStart.classList.add('hidden');
+            btnMpReady.classList.remove('hidden');
+            btnMpReady.textContent = me && me.ready ? 'NOT READY' : 'READY UP';
+            mpWaitHint.classList.remove('hidden');
+        }
+    }
+
+    function clearMpRoomView() {
+        mpState.room = null;
+        if (mpRoomView) mpRoomView.classList.add('hidden');
+        if (mpBrowserView) mpBrowserView.classList.remove('hidden');
+    }
+
+    function startRoomPolling() {
+        stopRoomPolling();
+        mpState.pollTimer = setInterval(async () => {
+            if (playType !== 'multiplayer' || state.phase !== 'lobby') return;
+            if (mpState.room) {
+                try {
+                    const res = await fetch(
+                        `/api/multiplayer/rooms/${encodeURIComponent(mpState.room.code)}/?client_id=${encodeURIComponent(mpClientId)}`
+                    );
+                    if (!res.ok) {
+                        clearMpRoomView();
+                        fetchOpenRooms();
+                        return;
+                    }
+                    const data = await res.json();
+                    const room = data.room;
+                    renderMpRoomView(room);
+                    if (room.status === 'playing') {
+                        startMultiplayerMatch(room);
+                    }
+                } catch (err) {
+                    // Ignore transient network poll error
+                }
+            } else {
+                fetchOpenRooms();
+            }
+        }, 900);
+    }
+
+    function stopRoomPolling() {
+        if (mpState.pollTimer) {
+            clearInterval(mpState.pollTimer);
+            mpState.pollTimer = null;
+        }
+    }
+
+    function startMultiplayerSync() {
+        stopMultiplayerSync();
+        mpState.syncTimer = setInterval(syncMultiplayerTick, 85);
+    }
+
+    function stopMultiplayerSync() {
+        if (mpState.syncTimer) {
+            clearInterval(mpState.syncTimer);
+            mpState.syncTimer = null;
+        }
+        mpState.syncInFlight = false;
+    }
+
+    async function syncMultiplayerTick() {
+        if (!mpState.active || !mpState.room || state.phase !== 'playing' || mpState.syncInFlight) {
+            return;
+        }
+        mpState.syncInFlight = true;
+        const p = state.player;
+        const eatenBatch = mpState.pendingEatenIds.splice(0, 150);
+        const elimBatch = mpState.pendingEliminations.splice(0, 10);
+
+        const body = {
+            x: p.x,
+            y: p.y,
+            vx: p.vx,
+            vy: p.vy,
+            mass: p.mass,
+            radius: p.radius,
+            max_radius: p.maxRadius,
+            score: p.score,
+            objects_eaten: p.objectsEaten,
+            holes_eaten: p.holesEaten,
+            alive: p.alive,
+            is_titan: p.isTitan,
+            newly_eaten_ids: eatenBatch,
+            eliminations: elimBatch,
+            since_seq: mpState.lastEventSeq,
+        };
+
+        if (mpState.room.host_id === mpClientId && mpState.room.fill_bots) {
+            body.bots = state.holes
+                .filter((h) => h.isBot && !h.isRemote)
+                .map((b) => ({
+                    id: b.id,
+                    name: b.name,
+                    skin: b.skin.id,
+                    x: b.x,
+                    y: b.y,
+                    vx: b.vx,
+                    vy: b.vy,
+                    radius: b.radius,
+                    score: b.score,
+                    alive: b.alive,
+                    is_titan: b.isTitan,
+                }));
+        }
+
+        try {
+            const data = await mpPost(
+                `/api/multiplayer/rooms/${encodeURIComponent(mpState.room.code)}/sync/`,
+                body
+            );
+            const room = data.room;
+            mpState.room = room;
+            mpState.lastEventSeq = room.event_seq || mpState.lastEventSeq;
+
+            if (room.mode !== 'endless' && typeof room.time_remaining === 'number') {
+                state.timeRemaining = room.time_remaining;
+            }
+            if (hudRoomBadge) {
+                hudRoomBadge.textContent = `🌐 ${room.code} • ${room.players.length}P`;
+            }
+
+            // Apply eaten objects from other players
+            if (Array.isArray(room.eaten_delta) && room.eaten_delta.length > 0) {
+                const remoteEaten = new Set();
+                for (const ev of room.eaten_delta) {
+                    if (ev.by !== mpClientId) {
+                        remoteEaten.add(ev.obj_id);
+                    }
+                }
+                if (remoteEaten.size > 0) {
+                    state.objects = state.objects.filter((obj) => !remoteEaten.has(obj.id));
+                }
+            }
+
+            // Handle remote elimination against this client
+            if (Array.isArray(room.eliminations)) {
+                for (const ev of room.eliminations) {
+                    if (ev.target_id === mpClientId && state.player.alive) {
+                        const now = performance.now();
+                        if (now - mpState.lastElimToastAt > 1200) {
+                            mpState.lastElimToastAt = now;
+                            state.player.alive = false;
+                            state.player.respawnTimer = 2.2;
+                            playEliminationSound('player_down');
+                            if (state.mode === 'endless') {
+                                endMatch(`Swallowed by ${ev.killer_name || 'Rival'}!`, true);
+                                return;
+                            }
+                            showToast(`Swallowed by ${ev.killer_name || 'Rival'}! Respawning...`, 2000);
+                        }
+                    }
+                }
+            }
+
+            // Sync remote human players
+            const activeIds = new Set([mpClientId]);
+            for (const rp of room.players) {
+                if (rp.id === mpClientId) continue;
+                activeIds.add(rp.id);
+                let hole = state.holes.find((h) => h.id === rp.id);
+                if (!hole) {
+                    hole = createHole({
+                        id: rp.id,
+                        name: rp.name,
+                        skinId: rp.skin,
+                        isPlayer: false,
+                        isBot: false,
+                        isRemote: true,
+                        x: rp.x,
+                        y: rp.y,
+                    });
+                    state.holes.push(hole);
+                }
+                hole.name = rp.name;
+                hole.skin = SKIN_MAP[rp.skin] || hole.skin;
+                hole.netTargetX = rp.x;
+                hole.netTargetY = rp.y;
+                hole.vx = rp.vx;
+                hole.vy = rp.vy;
+                hole.mass = rp.mass;
+                hole.targetRadius = rp.radius;
+                hole.maxRadius = Math.max(hole.maxRadius, rp.max_radius || rp.radius);
+                hole.score = rp.score;
+                hole.objectsEaten = rp.objects_eaten;
+                hole.holesEaten = rp.holes_eaten;
+                hole.alive = rp.alive;
+                hole.isTitan = rp.is_titan;
+            }
+
+            // Sync bots if host vs non-host
+            const isHost = room.host_id === mpClientId;
+            if (room.fill_bots) {
+                if (!isHost && Array.isArray(room.bots)) {
+                    for (const rb of room.bots) {
+                        activeIds.add(rb.id);
+                        let botHole = state.holes.find((h) => h.id === rb.id);
+                        if (!botHole) {
+                            botHole = createHole({
+                                id: rb.id,
+                                name: rb.name,
+                                skinId: rb.skin,
+                                isPlayer: false,
+                                isBot: true,
+                                isRemote: true,
+                                x: rb.x,
+                                y: rb.y,
+                            });
+                            state.holes.push(botHole);
+                        }
+                        botHole.isRemote = true;
+                        botHole.netTargetX = rb.x;
+                        botHole.netTargetY = rb.y;
+                        botHole.vx = rb.vx;
+                        botHole.vy = rb.vy;
+                        botHole.targetRadius = rb.radius;
+                        botHole.score = rb.score;
+                        botHole.alive = rb.alive;
+                        botHole.isTitan = rb.is_titan;
+                    }
+                } else if (isHost) {
+                    // In case we were just promoted to host mid-match, take over local simulation for bots
+                    state.holes.forEach((h) => {
+                        if (h.isBot) {
+                            activeIds.add(h.id);
+                            h.isRemote = false;
+                        }
+                    });
+                }
+            }
+
+            // Remove disconnected human players who left the room
+            state.holes = state.holes.filter((h) => h.isPlayer || h.isBot || activeIds.has(h.id));
+
+            if (room.status === 'finished') {
+                endMatch("Time's Up!");
+            }
+        } catch (err) {
+            // Re-queue unsent eaten IDs if request failed transiently
+            if (eatenBatch.length > 0) {
+                mpState.pendingEatenIds = eatenBatch.concat(mpState.pendingEatenIds).slice(0, 300);
+            }
+        } finally {
+            mpState.syncInFlight = false;
+        }
+    }
+
+    async function createMpRoom() {
+        showMpError('');
+        const playerName = (playerNameInput.value || '').trim().slice(0, 24) || 'Void Walker';
+        localStorage.setItem('hole_name', playerName);
+        btnMpCreate.disabled = true;
+        try {
+            const data = await mpPost('/api/multiplayer/rooms/create/', {
+                player_name: playerName,
+                skin: selectedSkin,
+                mode: selectedMode,
+                difficulty: selectedDifficulty,
+                map_id: selectedMap,
+                fill_bots: mpFillBotsInput ? mpFillBotsInput.checked : true,
+            });
+            renderMpRoomView(data.room);
+            startRoomPolling();
+        } catch (err) {
+            showMpError(err.message);
+        } finally {
+            btnMpCreate.disabled = false;
+        }
+    }
+
+    async function joinMpRoom(rawCode) {
+        const code = (rawCode || '').trim().toUpperCase();
+        if (code.length < 4) {
+            showMpError('Enter a valid 6-character room code.');
+            return;
+        }
+        showMpError('');
+        const playerName = (playerNameInput.value || '').trim().slice(0, 24) || 'Void Walker';
+        localStorage.setItem('hole_name', playerName);
+        if (btnMpJoin) btnMpJoin.disabled = true;
+        try {
+            const data = await mpPost(`/api/multiplayer/rooms/${encodeURIComponent(code)}/join/`, {
+                player_name: playerName,
+                skin: selectedSkin,
+            });
+            if (mpJoinCodeInput) mpJoinCodeInput.value = '';
+            renderMpRoomView(data.room);
+            if (data.room.status === 'playing') {
+                startMultiplayerMatch(data.room);
+            } else {
+                startRoomPolling();
+            }
+        } catch (err) {
+            showMpError(err.message);
+        } finally {
+            if (btnMpJoin) btnMpJoin.disabled = false;
+        }
+    }
+
+    async function leaveMpRoom() {
+        const room = mpState.room;
+        clearMpRoomView();
+        if (!room) return;
+        try {
+            await mpPost(`/api/multiplayer/rooms/${encodeURIComponent(room.code)}/leave/`);
+        } catch (err) {
+            // Ignore leave errors
+        }
+        fetchOpenRooms();
+    }
+
+    if (playtypeSoloBtn) playtypeSoloBtn.addEventListener('click', () => setPlayType('solo'));
+    if (playtypeMpBtn) playtypeMpBtn.addEventListener('click', () => setPlayType('multiplayer'));
+    if (btnMpCreate) btnMpCreate.addEventListener('click', createMpRoom);
+    if (btnMpJoin) btnMpJoin.addEventListener('click', () => joinMpRoom(mpJoinCodeInput.value));
+    if (mpJoinCodeInput) {
+        mpJoinCodeInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') joinMpRoom(mpJoinCodeInput.value);
+        });
+    }
+    if (btnMpRefresh) btnMpRefresh.addEventListener('click', fetchOpenRooms);
+    if (btnMpLeave) btnMpLeave.addEventListener('click', leaveMpRoom);
+    if (btnMpCopy) {
+        btnMpCopy.addEventListener('click', async () => {
+            if (!mpState.room) return;
+            const inviteUrl = `${window.location.origin}/?room=${mpState.room.code}`;
+            try {
+                await navigator.clipboard.writeText(inviteUrl);
+                btnMpCopy.textContent = 'Copied!';
+                setTimeout(() => { btnMpCopy.textContent = 'Copy Invite'; }, 1500);
+            } catch (err) {
+                btnMpCopy.textContent = mpState.room.code;
+            }
+        });
+    }
+    if (btnMpReady) {
+        btnMpReady.addEventListener('click', async () => {
+            if (!mpState.room) return;
+            try {
+                const data = await mpPost(`/api/multiplayer/rooms/${encodeURIComponent(mpState.room.code)}/ready/`);
+                renderMpRoomView(data.room);
+            } catch (err) {
+                showMpError(err.message);
+            }
+        });
+    }
+    if (btnMpStart) {
+        btnMpStart.addEventListener('click', async () => {
+            if (!mpState.room) return;
+            showMpError('');
+            btnMpStart.disabled = true;
+            try {
+                const data = await mpPost(`/api/multiplayer/rooms/${encodeURIComponent(mpState.room.code)}/start/`);
+                startMultiplayerMatch(data.room);
+            } catch (err) {
+                showMpError(err.message);
+            } finally {
+                btnMpStart.disabled = false;
+            }
+        });
+    }
+
     // Button actions
     btnPlay.addEventListener('click', startMatch);
-    btnPlayAgain.addEventListener('click', startMatch);
-    btnBackLobby.addEventListener('click', () => {
+    btnPlayAgain.addEventListener('click', async () => {
+        if (playType === 'multiplayer' && mpState.room) {
+            if (mpState.room.host_id === mpClientId) {
+                try {
+                    const data = await mpPost(`/api/multiplayer/rooms/${encodeURIComponent(mpState.room.code)}/start/`);
+                    startMultiplayerMatch(data.room);
+                    return;
+                } catch (err) {
+                    showMpError(err.message);
+                }
+            }
+            gameoverOverlay.classList.add('hidden');
+            lobbyOverlay.classList.remove('hidden');
+            setupAttractBackground();
+            renderMpRoomView(mpState.room);
+            startRoomPolling();
+            return;
+        }
+        startMatch();
+    });
+    btnBackLobby.addEventListener('click', async () => {
         if (window.HoleSoundtrack) window.HoleSoundtrack.stop();
         gameoverOverlay.classList.add('hidden');
         lobbyOverlay.classList.remove('hidden');
+        if (playType === 'multiplayer' && mpState.room) {
+            await leaveMpRoom();
+            startRoomPolling();
+        }
         setupAttractBackground();
         fetchLeaderboard(selectedMode, selectedDifficulty);
     });
     if (btnPause) {
         btnPause.addEventListener('click', () => {
+            if (mpState.active) return;
             if (state.phase === 'playing') pauseMatch();
             else if (state.phase === 'paused') resumeMatch();
         });
@@ -2662,16 +3578,31 @@
         });
     }
     document.addEventListener('visibilitychange', () => {
-        if (document.hidden && state.phase === 'playing') {
+        if (document.hidden && state.phase === 'playing' && !mpState.active) {
             pauseMatch();
         }
     });
-    btnEndMatch.addEventListener('click', () => {
+    btnEndMatch.addEventListener('click', async () => {
+        if (mpState.active) {
+            const roomCode = mpState.room ? mpState.room.code : null;
+            stopMultiplayerSync();
+            mpState.active = false;
+            state.phase = 'lobby';
+            if (window.HoleSoundtrack) window.HoleSoundtrack.stop();
+            hudEl.classList.add('hidden');
+            lobbyOverlay.classList.remove('hidden');
+            if (roomCode) {
+                await leaveMpRoom();
+                startRoomPolling();
+            }
+            setupAttractBackground();
+            return;
+        }
         endMatch(state.mode === 'endless' ? 'Run Completed!' : 'Match Ended');
     });
 
     playerNameInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && state.phase === 'lobby') {
+        if (e.key === 'Enter' && state.phase === 'lobby' && playType === 'solo') {
             startMatch();
         }
     });
@@ -2701,5 +3632,21 @@
     }
     updateMuteButton();
     setupAttractBackground();
+
+    const inviteRoomCode = new URLSearchParams(window.location.search).get('room');
+    if (inviteRoomCode) {
+        setPlayType('multiplayer');
+        if (mpJoinCodeInput) mpJoinCodeInput.value = inviteRoomCode.toUpperCase();
+        joinMpRoom(inviteRoomCode);
+        const cleanedParams = new URLSearchParams(window.location.search);
+        cleanedParams.delete('room');
+        const cleanedQuery = cleanedParams.toString();
+        window.history.replaceState(
+            {},
+            '',
+            window.location.pathname + (cleanedQuery ? `?${cleanedQuery}` : '') + window.location.hash
+        );
+    }
+
     requestAnimationFrame(loop);
 })();

@@ -1,14 +1,28 @@
+import base64
 import json
+import urllib.parse
+from unittest.mock import patch
 
-from django.test import Client, TestCase
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
-from .models import MatchResult
+from .models import GoogleAccount, MatchResult
+from .multiplayer import room_manager
+
+User = get_user_model()
+
+
+def _fake_id_token(claims: dict) -> str:
+    header = base64.urlsafe_b64encode(b'{"alg":"RS256","typ":"JWT"}').rstrip(b'=').decode('ascii')
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode('utf-8')).rstrip(b'=').decode('ascii')
+    return f'{header}.{payload}.signature'
 
 
 class HoleGameTests(TestCase):
     def setUp(self):
         self.client = Client()
+        room_manager.reset()
 
     def test_index_view_renders_and_sets_csrf_cookie(self):
         response = self.client.get(reverse('game:index'))
@@ -201,3 +215,380 @@ class HoleGameTests(TestCase):
         me_res = self.client.get(me_url)
         self.assertEqual(me_res.status_code, 200)
         self.assertEqual(me_res.json()['username'], 'VoidHero')
+
+    def test_index_renders_google_signin_controls(self):
+        response = self.client.get(reverse('game:index'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'btn-bar-google')
+        self.assertContains(response, 'btn-modal-google')
+
+    @override_settings(GOOGLE_OAUTH_CLIENT_ID='', GOOGLE_OAUTH_CLIENT_SECRET='')
+    def test_google_login_redirects_with_error_when_unconfigured(self):
+        response = self.client.get(reverse('game:google_login'))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], '/?auth_error=google_not_configured')
+
+    @override_settings(
+        GOOGLE_OAUTH_CLIENT_ID='google-client-123',
+        GOOGLE_OAUTH_CLIENT_SECRET='google-secret-456',
+    )
+    def test_google_login_redirects_to_official_oauth_endpoint_with_pkce(self):
+        response = self.client.get(reverse('game:google_login'))
+        self.assertEqual(response.status_code, 302)
+
+        parsed = urllib.parse.urlparse(response['Location'])
+        self.assertEqual(parsed.scheme, 'https')
+        self.assertEqual(parsed.netloc, 'accounts.google.com')
+        self.assertEqual(parsed.path, '/o/oauth2/v2/auth')
+
+        query = urllib.parse.parse_qs(parsed.query)
+        self.assertEqual(query['client_id'], ['google-client-123'])
+        self.assertEqual(query['response_type'], ['code'])
+        self.assertEqual(query['scope'], ['openid email profile'])
+        self.assertEqual(query['code_challenge_method'], ['S256'])
+        self.assertEqual(query['prompt'], ['select_account'])
+        self.assertTrue(query['state'][0])
+        self.assertTrue(query['code_challenge'][0])
+
+        session = self.client.session
+        self.assertEqual(session['google_oauth_state'], query['state'][0])
+        self.assertTrue(session['google_oauth_verifier'])
+
+    @override_settings(
+        GOOGLE_OAUTH_CLIENT_ID='google-client-123',
+        GOOGLE_OAUTH_CLIENT_SECRET='google-secret-456',
+    )
+    def test_google_callback_rejects_cancelled_and_invalid_state(self):
+        cancelled = self.client.get(reverse('game:google_callback'), {'error': 'access_denied'})
+        self.assertEqual(cancelled.status_code, 302)
+        self.assertEqual(cancelled['Location'], '/?auth_error=google_cancelled')
+
+        self.client.get(reverse('game:google_login'))
+        bad_state = self.client.get(
+            reverse('game:google_callback'),
+            {'state': 'wrong-state', 'code': 'abc'},
+        )
+        self.assertEqual(bad_state.status_code, 302)
+        self.assertEqual(bad_state['Location'], '/?auth_error=google_state_invalid')
+        self.assertFalse(self.client.get(reverse('game:auth_me_api')).json()['authenticated'])
+
+    @override_settings(
+        GOOGLE_OAUTH_CLIENT_ID='google-client-123',
+        GOOGLE_OAUTH_CLIENT_SECRET='google-secret-456',
+    )
+    @patch('game.google_auth.fetch_google_userinfo')
+    @patch('game.google_auth.exchange_code_for_tokens')
+    def test_google_signup_and_returning_signin_flow(self, mock_exchange, mock_userinfo):
+        mock_exchange.return_value = {
+            'access_token': 'ya29.test-access-token',
+            'id_token': _fake_id_token(
+                {
+                    'iss': 'https://accounts.google.com',
+                    'aud': 'google-client-123',
+                    'sub': 'google-sub-001',
+                }
+            ),
+        }
+        mock_userinfo.return_value = {
+            'sub': 'google-sub-001',
+            'email': 'surya@gmail.com',
+            'email_verified': True,
+            'name': 'Surya Pratap',
+            'picture': 'https://lh3.googleusercontent.com/a/avatar1',
+        }
+
+        login_res = self.client.get(reverse('game:google_login'))
+        state = urllib.parse.parse_qs(urllib.parse.urlparse(login_res['Location']).query)['state'][0]
+
+        cb_res = self.client.get(reverse('game:google_callback'), {'state': state, 'code': 'auth-code-1'})
+        self.assertEqual(cb_res.status_code, 302)
+        self.assertEqual(cb_res['Location'], reverse('game:index'))
+
+        me_data = self.client.get(reverse('game:auth_me_api')).json()
+        self.assertTrue(me_data['authenticated'])
+        self.assertEqual(me_data['username'], 'Surya_Pratap')
+        self.assertEqual(me_data['email'], 'surya@gmail.com')
+        self.assertEqual(me_data['auth_provider'], 'google')
+        self.assertEqual(me_data['avatar_url'], 'https://lh3.googleusercontent.com/a/avatar1')
+        self.assertTrue(me_data['google_oauth_enabled'])
+
+        created_user = User.objects.get(username='Surya_Pratap')
+        self.assertFalse(created_user.has_usable_password())
+        self.assertEqual(GoogleAccount.objects.count(), 1)
+
+        # Sign out and sign back in with updated Google profile; should reuse same user
+        self.client.post(reverse('game:logout_api'))
+        mock_userinfo.return_value = {
+            'sub': 'google-sub-001',
+            'email': 'surya@gmail.com',
+            'email_verified': True,
+            'name': 'Surya Updated',
+            'picture': 'https://lh3.googleusercontent.com/a/avatar2',
+        }
+        login_res2 = self.client.get(reverse('game:google_login'))
+        state2 = urllib.parse.parse_qs(urllib.parse.urlparse(login_res2['Location']).query)['state'][0]
+        cb_res2 = self.client.get(reverse('game:google_callback'), {'state': state2, 'code': 'auth-code-2'})
+        self.assertEqual(cb_res2.status_code, 302)
+        self.assertEqual(cb_res2['Location'], reverse('game:index'))
+        self.assertEqual(User.objects.count(), 1)
+
+        me_data2 = self.client.get(reverse('game:auth_me_api')).json()
+        self.assertEqual(me_data2['username'], 'Surya_Pratap')
+        self.assertEqual(me_data2['avatar_url'], 'https://lh3.googleusercontent.com/a/avatar2')
+
+    @override_settings(
+        GOOGLE_OAUTH_CLIENT_ID='google-client-123',
+        GOOGLE_OAUTH_CLIENT_SECRET='google-secret-456',
+    )
+    @patch('game.google_auth.fetch_google_userinfo')
+    @patch('game.google_auth.exchange_code_for_tokens')
+    def test_google_links_existing_user_by_verified_email_and_rejects_unverified(
+        self, mock_exchange, mock_userinfo
+    ):
+        existing = User.objects.create_user(
+            username='ExistingHero',
+            email='hero@gmail.com',
+            password='password123',
+        )
+        MatchResult.objects.create(user=existing, player_name='ExistingHero', score=4200, rank=1)
+
+        mock_exchange.return_value = {'access_token': 'ya29.token'}
+        mock_userinfo.return_value = {
+            'sub': 'google-sub-existing',
+            'email': 'HERO@gmail.com',
+            'email_verified': False,
+            'name': 'Hero',
+        }
+
+        login_res = self.client.get(reverse('game:google_login'))
+        state = urllib.parse.parse_qs(urllib.parse.urlparse(login_res['Location']).query)['state'][0]
+        unverified_cb = self.client.get(
+            reverse('game:google_callback'),
+            {'state': state, 'code': 'auth-code-bad'},
+        )
+        self.assertEqual(unverified_cb.status_code, 302)
+        self.assertEqual(unverified_cb['Location'], '/?auth_error=google_unverified_email')
+        self.assertFalse(GoogleAccount.objects.exists())
+
+        # Now verified email links existing user and preserves stats
+        mock_userinfo.return_value['email_verified'] = True
+        login_res2 = self.client.get(reverse('game:google_login'))
+        state2 = urllib.parse.parse_qs(urllib.parse.urlparse(login_res2['Location']).query)['state'][0]
+        verified_cb = self.client.get(
+            reverse('game:google_callback'),
+            {'state': state2, 'code': 'auth-code-ok'},
+        )
+        self.assertEqual(verified_cb.status_code, 302)
+        self.assertEqual(verified_cb['Location'], reverse('game:index'))
+
+        me_data = self.client.get(reverse('game:auth_me_api')).json()
+        self.assertTrue(me_data['authenticated'])
+        self.assertEqual(me_data['username'], 'ExistingHero')
+        self.assertEqual(me_data['stats']['best_score'], 4200)
+        self.assertEqual(me_data['stats']['wins'], 1)
+
+    def test_index_renders_multiplayer_controls(self):
+        response = self.client.get(reverse('game:index'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'playtype-multiplayer')
+        self.assertContains(response, 'btn-mp-create')
+        self.assertContains(response, 'mp-join-code')
+
+    def test_multiplayer_room_lifecycle_create_join_ready_start(self):
+        create_res = self.client.post(
+            reverse('game:mp_create_room_api'),
+            data=json.dumps({
+                'client_id': 'tab-host-1',
+                'player_name': 'AlphaHost',
+                'skin': 'cyan',
+                'mode': 'blitz',
+                'difficulty': 'hard',
+                'map_id': 'cyberpunk',
+                'fill_bots': True,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(create_res.status_code, 201)
+        room = create_res.json()['room']
+        code = room['code']
+        self.assertEqual(len(code), 6)
+        self.assertEqual(room['host_id'], 'tab-host-1')
+        self.assertEqual(room['status'], 'waiting')
+        self.assertEqual(room['mode'], 'blitz')
+        self.assertEqual(room['map_id'], 'cyberpunk')
+        self.assertEqual(len(room['players']), 1)
+
+        # Open rooms list shows the waiting room
+        list_res = self.client.get(reverse('game:mp_rooms_api'))
+        self.assertEqual(list_res.status_code, 200)
+        self.assertEqual(len(list_res.json()['rooms']), 1)
+        self.assertEqual(list_res.json()['rooms'][0]['code'], code)
+
+        # Second player joins (even from same browser session using a different tab client_id)
+        join_res = self.client.post(
+            reverse('game:mp_join_room_api', kwargs={'code': code}),
+            data=json.dumps({
+                'client_id': 'tab-guest-2',
+                'player_name': 'BetaGuest',
+                'skin': 'magma',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(join_res.status_code, 200)
+        joined_room = join_res.json()['room']
+        self.assertEqual(len(joined_room['players']), 2)
+
+        # Non-host cannot start the match
+        forbidden_start = self.client.post(
+            reverse('game:mp_start_api', kwargs={'code': code}),
+            data=json.dumps({'client_id': 'tab-guest-2'}),
+            content_type='application/json',
+        )
+        self.assertEqual(forbidden_start.status_code, 403)
+
+        # Guest toggles ready
+        ready_res = self.client.post(
+            reverse('game:mp_ready_api', kwargs={'code': code}),
+            data=json.dumps({'client_id': 'tab-guest-2'}),
+            content_type='application/json',
+        )
+        self.assertEqual(ready_res.status_code, 200)
+        guest_state = next(p for p in ready_res.json()['room']['players'] if p['id'] == 'tab-guest-2')
+        self.assertTrue(guest_state['ready'])
+
+        # Host starts the match; room disappears from public waiting rooms list
+        start_res = self.client.post(
+            reverse('game:mp_start_api', kwargs={'code': code}),
+            data=json.dumps({'client_id': 'tab-host-1'}),
+            content_type='application/json',
+        )
+        self.assertEqual(start_res.status_code, 200)
+        self.assertEqual(start_res.json()['room']['status'], 'playing')
+        self.assertEqual(len(self.client.get(reverse('game:mp_rooms_api')).json()['rooms']), 0)
+
+    def test_multiplayer_sync_eaten_delta_eliminations_bots_and_host_failover(self):
+        code = self.client.post(
+            reverse('game:mp_create_room_api'),
+            data=json.dumps({
+                'client_id': 'host-1',
+                'player_name': 'HostPlayer',
+                'skin': 'gold',
+                'mode': 'classic',
+                'fill_bots': True,
+            }),
+            content_type='application/json',
+        ).json()['room']['code']
+
+        self.client.post(
+            reverse('game:mp_join_room_api', kwargs={'code': code}),
+            data=json.dumps({'client_id': 'guest-2', 'player_name': 'GuestPlayer', 'skin': 'toxic'}),
+            content_type='application/json',
+        )
+        self.client.post(
+            reverse('game:mp_start_api', kwargs={'code': code}),
+            data=json.dumps({'client_id': 'host-1'}),
+            content_type='application/json',
+        )
+
+        # Host syncs position, eaten objects, elimination, and bots
+        host_sync = self.client.post(
+            reverse('game:mp_sync_api', kwargs={'code': code}),
+            data=json.dumps({
+                'client_id': 'host-1',
+                'x': 1520.5,
+                'y': 1680.25,
+                'vx': 110,
+                'vy': -45,
+                'mass': 120,
+                'radius': 44.0,
+                'max_radius': 44.0,
+                'score': 640,
+                'objects_eaten': 18,
+                'holes_eaten': 1,
+                'alive': True,
+                'is_titan': False,
+                'newly_eaten_ids': [10, 11, 12],
+                'eliminations': [{'target_id': 'guest-2'}],
+                'bots': [
+                    {'id': 'bot-0', 'name': 'CraterKing', 'skin': 'crimson', 'x': 800, 'y': 900, 'vx': 20, 'vy': 10, 'radius': 28, 'score': 150, 'alive': True, 'is_titan': False},
+                ],
+                'since_seq': 0,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(host_sync.status_code, 200)
+        host_room = host_sync.json()['room']
+        self.assertEqual(len(host_room['bots']), 1)
+
+        # Guest syncs with since_seq=0 and receives eaten_delta, elimination, and host's bot state
+        guest_sync = self.client.post(
+            reverse('game:mp_sync_api', kwargs={'code': code}),
+            data=json.dumps({
+                'client_id': 'guest-2',
+                'x': 1100,
+                'y': 1200,
+                'vx': 0,
+                'vy': 0,
+                'mass': 10,
+                'radius': 24,
+                'max_radius': 24,
+                'score': 50,
+                'objects_eaten': 3,
+                'holes_eaten': 0,
+                'alive': True,
+                'newly_eaten_ids': [25],
+                'since_seq': 0,
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(guest_sync.status_code, 200)
+        guest_room = guest_sync.json()['room']
+        eaten_obj_ids = {ev['obj_id'] for ev in guest_room['eaten_delta']}
+        self.assertTrue({10, 11, 12, 25}.issubset(eaten_obj_ids))
+        self.assertEqual(guest_room['eliminations'][0]['target_id'], 'guest-2')
+        self.assertEqual(guest_room['eliminations'][0]['killer_id'], 'host-1')
+        self.assertEqual(guest_room['bots'][0]['name'], 'CraterKing')
+
+        # Host leaves mid-match -> guest-2 is automatically promoted to host
+        leave_res = self.client.post(
+            reverse('game:mp_leave_api', kwargs={'code': code}),
+            data=json.dumps({'client_id': 'host-1'}),
+            content_type='application/json',
+        )
+        self.assertEqual(leave_res.status_code, 200)
+        self.assertFalse(leave_res.json()['room_closed'])
+        self.assertEqual(leave_res.json()['room']['host_id'], 'guest-2')
+
+        # New host finishes match and restarts (rematch) with reset scores & new seed
+        finish_res = self.client.post(
+            reverse('game:mp_finish_api', kwargs={'code': code}),
+            data=json.dumps({'client_id': 'guest-2'}),
+            content_type='application/json',
+        )
+        self.assertEqual(finish_res.status_code, 200)
+        self.assertEqual(finish_res.json()['room']['status'], 'finished')
+
+        rematch_res = self.client.post(
+            reverse('game:mp_start_api', kwargs={'code': code}),
+            data=json.dumps({'client_id': 'guest-2'}),
+            content_type='application/json',
+        )
+        self.assertEqual(rematch_res.status_code, 200)
+        rematch_room = rematch_res.json()['room']
+        self.assertEqual(rematch_room['status'], 'playing')
+        self.assertEqual(rematch_room['players'][0]['score'], 0)
+
+    def test_multiplayer_validation_errors(self):
+        bad_join = self.client.post(
+            reverse('game:mp_join_room_api', kwargs={'code': 'NOPE99'}),
+            data=json.dumps({'client_id': 'guest-x', 'player_name': 'Guest'}),
+            content_type='application/json',
+        )
+        self.assertEqual(bad_join.status_code, 404)
+
+        bad_client = self.client.post(
+            reverse('game:mp_create_room_api'),
+            data=json.dumps({'client_id': 'ab', 'player_name': 'Guest'}),
+            content_type='application/json',
+        )
+        self.assertEqual(bad_client.status_code, 400)

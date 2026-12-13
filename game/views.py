@@ -1,15 +1,25 @@
 import json
 import re
+import secrets
 
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.db.models import Avg, Count, Max
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
-from django.shortcuts import render
+from django.shortcuts import redirect, render
+from django.urls import reverse
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import MatchResult
+from .google_auth import (
+    GoogleAuthError,
+    authenticate_google_callback,
+    build_google_authorize_url,
+    build_pkce_pair,
+    is_google_oauth_configured,
+)
+from .models import GoogleAccount, MatchResult
+from .multiplayer import MultiplayerError, room_manager
 
 User = get_user_model()
 USERNAME_PATTERN = re.compile(r'^[A-Za-z0-9_.-]{3,24}$')
@@ -194,11 +204,15 @@ def _parse_json_body(request):
 
 def _auth_payload(request) -> dict:
     """Return current authenticated user state and personal match statistics."""
+    google_oauth_enabled = is_google_oauth_configured()
     if not request.user.is_authenticated:
         return {
             'authenticated': False,
             'username': None,
             'email': '',
+            'auth_provider': None,
+            'avatar_url': '',
+            'google_oauth_enabled': google_oauth_enabled,
             'stats': None,
         }
 
@@ -208,10 +222,14 @@ def _auth_payload(request) -> dict:
         best_score=Max('score'),
     )
     wins = qs.filter(rank=1).count()
+    google_account = GoogleAccount.objects.filter(user=request.user).first()
     return {
         'authenticated': True,
         'username': request.user.username,
         'email': request.user.email or '',
+        'auth_provider': 'google' if google_account else 'local',
+        'avatar_url': google_account.avatar_url if google_account else '',
+        'google_oauth_enabled': google_oauth_enabled,
         'stats': {
             'matches': agg['matches'] or 0,
             'best_score': agg['best_score'] or 0,
@@ -312,6 +330,59 @@ def logout_api(request):
     return JsonResponse(_auth_payload(request))
 
 
+def _redirect_auth_error(error_code: str):
+    return redirect(f"{reverse('game:index')}?auth_error={error_code}")
+
+
+@require_GET
+def google_login_view(request):
+    """Redirect the user to Google's official OAuth 2.0 consent screen."""
+    if not is_google_oauth_configured():
+        return _redirect_auth_error('google_not_configured')
+
+    state = secrets.token_urlsafe(32)
+    code_verifier, code_challenge = build_pkce_pair()
+    request.session['google_oauth_state'] = state
+    request.session['google_oauth_verifier'] = code_verifier
+    return redirect(build_google_authorize_url(request, state=state, code_challenge=code_challenge))
+
+
+@require_GET
+def google_callback_view(request):
+    """Handle Google's OAuth 2.0 callback, verify identity, and sign the user in."""
+    if not is_google_oauth_configured():
+        return _redirect_auth_error('google_not_configured')
+
+    oauth_error = request.GET.get('error', '').strip()
+    if oauth_error:
+        error_code = 'google_cancelled' if oauth_error == 'access_denied' else 'google_failed'
+        return _redirect_auth_error(error_code)
+
+    expected_state = request.session.pop('google_oauth_state', None)
+    code_verifier = request.session.pop('google_oauth_verifier', None)
+    received_state = request.GET.get('state', '')
+    if (
+        not expected_state
+        or not code_verifier
+        or not received_state
+        or not secrets.compare_digest(str(expected_state), str(received_state))
+    ):
+        return _redirect_auth_error('google_state_invalid')
+
+    code = request.GET.get('code', '').strip()
+    if not code:
+        return _redirect_auth_error('google_failed')
+
+    try:
+        user = authenticate_google_callback(request, code=code, code_verifier=code_verifier)
+    except GoogleAuthError as exc:
+        return _redirect_auth_error(exc.error_code)
+
+    login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+    get_token(request)
+    return redirect(reverse('game:index'))
+
+
 @require_GET
 def leaderboard_api(request):
     """Return top scores and aggregate statistics for a game mode and difficulty."""
@@ -397,3 +468,159 @@ def submit_score_api(request):
         },
         status=201,
     )
+
+
+def _resolve_multiplayer_name(request, payload: dict) -> str:
+    if request.user.is_authenticated:
+        return request.user.username[:24]
+    return str(payload.get('player_name', '')).strip()[:24] or 'Void Walker'
+
+
+@require_GET
+def multiplayer_rooms_api(request):
+    """List open multiplayer rooms currently waiting for players."""
+    return JsonResponse({'rooms': room_manager.list_public_rooms()})
+
+
+@require_POST
+def multiplayer_create_room_api(request):
+    """Create a new multiplayer room and add the creator as host."""
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    try:
+        room = room_manager.create_room(
+            client_id=str(payload.get('client_id', '')),
+            player_name=_resolve_multiplayer_name(request, payload),
+            skin=str(payload.get('skin', 'cyan')),
+            mode=str(payload.get('mode', MatchResult.MODE_CLASSIC)),
+            difficulty=str(payload.get('difficulty', MatchResult.DIFFICULTY_NORMAL)),
+            map_id=str(payload.get('map_id', 'metro')),
+            fill_bots=bool(payload.get('fill_bots', True)),
+        )
+    except MultiplayerError as exc:
+        return JsonResponse({'error': exc.message}, status=exc.status)
+    return JsonResponse({'room': room}, status=201)
+
+
+@require_POST
+def multiplayer_join_room_api(request, code: str):
+    """Join an existing multiplayer room by room code."""
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    try:
+        room = room_manager.join_room(
+            code=code,
+            client_id=str(payload.get('client_id', '')),
+            player_name=_resolve_multiplayer_name(request, payload),
+            skin=str(payload.get('skin', 'cyan')),
+        )
+    except MultiplayerError as exc:
+        return JsonResponse({'error': exc.message}, status=exc.status)
+    return JsonResponse({'room': room})
+
+
+@require_GET
+def multiplayer_room_detail_api(request, code: str):
+    """Return current room state for lobby polling."""
+    client_id = request.GET.get('client_id', '').strip() or None
+    try:
+        since_seq = int(request.GET.get('since_seq', 0))
+    except ValueError:
+        since_seq = 0
+    try:
+        room = room_manager.get_room(code=code, client_id=client_id, since_seq=since_seq)
+    except MultiplayerError as exc:
+        return JsonResponse({'error': exc.message}, status=exc.status)
+    return JsonResponse({'room': room})
+
+
+@require_POST
+def multiplayer_ready_api(request, code: str):
+    """Toggle or set a player's ready state inside a room."""
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    ready_val = payload.get('ready') if 'ready' in payload else None
+    try:
+        room = room_manager.toggle_ready(
+            code=code,
+            client_id=str(payload.get('client_id', '')),
+            ready=ready_val,
+        )
+    except MultiplayerError as exc:
+        return JsonResponse({'error': exc.message}, status=exc.status)
+    return JsonResponse({'room': room})
+
+
+@require_POST
+def multiplayer_start_api(request, code: str):
+    """Start or restart the multiplayer match (host only)."""
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    try:
+        room = room_manager.start_room(
+            code=code,
+            client_id=str(payload.get('client_id', '')),
+        )
+    except MultiplayerError as exc:
+        return JsonResponse({'error': exc.message}, status=exc.status)
+    return JsonResponse({'room': room})
+
+
+@require_POST
+def multiplayer_finish_api(request, code: str):
+    """Mark a multiplayer match as finished."""
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    try:
+        room = room_manager.finish_room(
+            code=code,
+            client_id=str(payload.get('client_id', '')),
+        )
+    except MultiplayerError as exc:
+        return JsonResponse({'error': exc.message}, status=exc.status)
+    return JsonResponse({'room': room})
+
+
+@require_POST
+def multiplayer_leave_api(request, code: str):
+    """Remove a player from a multiplayer room."""
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    try:
+        result = room_manager.leave_room(
+            code=code,
+            client_id=str(payload.get('client_id', '')),
+        )
+    except MultiplayerError as exc:
+        return JsonResponse({'error': exc.message}, status=exc.status)
+    return JsonResponse(result)
+
+
+@require_POST
+def multiplayer_sync_api(request, code: str):
+    """Synchronize live player physics, eaten objects, and eliminations in a room."""
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({'error': 'Invalid JSON payload.'}, status=400)
+
+    try:
+        room = room_manager.sync_player_state(
+            code=code,
+            client_id=str(payload.get('client_id', '')),
+            payload=payload,
+        )
+    except MultiplayerError as exc:
+        return JsonResponse({'error': exc.message}, status=exc.status)
+    return JsonResponse({'room': room})
